@@ -1,15 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
-import {
-  DM_Sans,
-  Geist,
-  IBM_Plex_Mono,
-  Inter,
-  JetBrains_Mono,
-  Lora,
-  Outfit,
-  Plus_Jakarta_Sans,
-} from "next/font/google";
+import localFont from "next/font/local";
 import { cn } from "@/lib/utils";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ColorThemeProvider, COLOR_THEME_SCRIPT } from "@/lib/color-theme";
@@ -19,30 +10,83 @@ import { ThemeProvider } from "./theme-provider";
 /**
  * Geist is the app's own font (the `default` color theme). The rest are the
  * families the shadcnblocks themes ask for — `scripts/generate-shadcnblocks-themes.mjs`
- * maps a theme's stack onto these variables. Self-hosted (no external font
- * host), and `preload: false` so seven extra faces stay out of the first paint:
- * a family with no matching text is never fetched at all.
+ * maps a theme's stack onto these variables. The WOFF2 files are bundled under
+ * `app/fonts/` (Fontsource, OFL), so builds never contact Google Fonts.
+ * `preload: false` keeps the seven theme faces out of the first paint; a
+ * family with no matching text is never fetched at all.
  */
-const geist = Geist({ subsets: ["latin"], variable: "--font-geist" });
-const inter = Inter({ subsets: ["latin"], variable: "--font-inter", preload: false });
-const plusJakartaSans = Plus_Jakarta_Sans({
-  subsets: ["latin"],
+const geist = localFont({
+  src: "./fonts/geist/geist-latin-wght-normal.woff2",
+  weight: "100 900",
+  style: "normal",
+  display: "swap",
+  variable: "--font-geist",
+});
+const inter = localFont({
+  src: [
+    { path: "./fonts/inter/inter-latin-300-normal.woff2", weight: "300", style: "normal" },
+    { path: "./fonts/inter/inter-latin-400-normal.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/inter/inter-latin-500-normal.woff2", weight: "500", style: "normal" },
+    { path: "./fonts/inter/inter-latin-600-normal.woff2", weight: "600", style: "normal" },
+    { path: "./fonts/inter/inter-latin-700-normal.woff2", weight: "700", style: "normal" },
+  ],
+  display: "swap",
+  preload: false,
+  variable: "--font-inter",
+});
+const plusJakartaSans = localFont({
+  src: "./fonts/plus-jakarta-sans/plus-jakarta-sans-latin-wght-normal.woff2",
+  weight: "200 800",
+  style: "normal",
+  display: "swap",
+  preload: false,
   variable: "--font-plus-jakarta-sans",
-  preload: false,
 });
-const outfit = Outfit({ subsets: ["latin"], variable: "--font-outfit", preload: false });
-const dmSans = DM_Sans({ subsets: ["latin"], variable: "--font-dm-sans", preload: false });
-const lora = Lora({ subsets: ["latin"], variable: "--font-lora", preload: false });
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ["latin"],
+const outfit = localFont({
+  src: "./fonts/outfit/outfit-latin-wght-normal.woff2",
+  weight: "100 900",
+  style: "normal",
+  display: "swap",
+  preload: false,
+  variable: "--font-outfit",
+});
+const dmSans = localFont({
+  src: "./fonts/dm-sans/dm-sans-latin-wght-normal.woff2",
+  weight: "100 1000",
+  style: "normal",
+  display: "swap",
+  preload: false,
+  variable: "--font-dm-sans",
+});
+const lora = localFont({
+  src: [
+    { path: "./fonts/lora/lora-latin-400-normal.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/lora/lora-latin-500-normal.woff2", weight: "500", style: "normal" },
+    { path: "./fonts/lora/lora-latin-600-normal.woff2", weight: "600", style: "normal" },
+    { path: "./fonts/lora/lora-latin-700-normal.woff2", weight: "700", style: "normal" },
+  ],
+  display: "swap",
+  preload: false,
+  variable: "--font-lora",
+});
+const jetbrainsMono = localFont({
+  src: "./fonts/jetbrains-mono/jetbrains-mono-latin-wght-normal.woff2",
+  weight: "100 800",
+  style: "normal",
+  display: "swap",
+  preload: false,
   variable: "--font-jetbrains-mono",
-  preload: false,
 });
-const ibmPlexMono = IBM_Plex_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  variable: "--font-ibm-plex-mono",
+const ibmPlexMono = localFont({
+  src: [
+    { path: "./fonts/ibm-plex-mono/ibm-plex-mono-latin-400-normal.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/ibm-plex-mono/ibm-plex-mono-latin-500-normal.woff2", weight: "500", style: "normal" },
+    { path: "./fonts/ibm-plex-mono/ibm-plex-mono-latin-600-normal.woff2", weight: "600", style: "normal" },
+    { path: "./fonts/ibm-plex-mono/ibm-plex-mono-latin-700-normal.woff2", weight: "700", style: "normal" },
+  ],
+  display: "swap",
   preload: false,
+  variable: "--font-ibm-plex-mono",
 });
 
 export const metadata: Metadata = {
