@@ -18,6 +18,40 @@ export interface ModelSettings {
   apiKey?: string;
 }
 
+/** Where a selectable model profile comes from. */
+export type ModelSource = "dsh" | "env" | "settings";
+
+/** One selectable model in the workbench Settings list. */
+export interface ModelProfile {
+  /** Stable identity, unique across the merged catalog. */
+  id: string;
+  provider: string;
+  model: string;
+  endpoint?: string;
+  /** WRITE-ONLY: never present in the settings view. */
+  apiKey?: string;
+}
+
+/** The settings `GET` projection of one model profile. */
+export interface ModelProfileView {
+  id: string;
+  source: ModelSource;
+  provider: string;
+  model: string;
+  endpoint?: string;
+  apiKeyConfigured: boolean;
+}
+
+/** A settings-owned model profile in a `PUT` body. */
+export interface ModelProfilePatch {
+  id: string;
+  provider: string;
+  model: string;
+  endpoint?: string;
+  /** Absent = keep the stored key; null = delete; string = replace. */
+  apiKey?: string | null;
+}
+
 export interface SubagentSettings {
   /** How long a finished subagent stays in the default (non-history) view, in hours. */
   visibleWindowHours?: number;
@@ -127,7 +161,12 @@ export interface McpServerDraft {
 }
 
 export interface RuntimeSettings {
+  /** Legacy single-model section; kept for migration. */
   model: ModelSettings;
+  /** Settings-owned model profiles (source = settings in the merged view). */
+  modelProfiles?: ModelProfile[];
+  /** The selected profile's merged id (`settings:<id>`, `env:model`, `dsh:…`). */
+  activeModelId?: string;
   plugins: Record<string, unknown>;
   agent: Record<string, unknown>;
   subagents?: SubagentSettings;
@@ -138,7 +177,11 @@ export interface RuntimeSettings {
 
 /** The `GET`/`PUT` response: `apiKey` is replaced by a configured flag. */
 export interface RuntimeSettingsView {
+  /** Legacy single-model projection; mirrors the active profile. */
   model: Omit<ModelSettings, "apiKey"> & { apiKeyConfigured: boolean };
+  /** The merged, selectable catalog: dsh + env + settings. */
+  models: ModelProfileView[];
+  activeModelId?: string;
   plugins: Record<string, unknown>;
   agent: Record<string, unknown>;
   subagents: SubagentSettings;
@@ -173,7 +216,12 @@ export interface HpcSettingsPatch {
 }
 
 export interface RuntimeSettingsPatch {
+  /** Legacy single-model section; still accepted for older clients. */
   model?: ModelSettingsPatch;
+  /** Settings-owned profiles: null clears the list; an array replaces it. */
+  modelProfiles?: ModelProfilePatch[] | null;
+  /** The selected merged profile id; null clears the explicit selection. */
+  activeModelId?: string | null;
   plugins?: Record<string, unknown>;
   agent?: Record<string, unknown>;
   subagents?: SubagentSettingsPatch;

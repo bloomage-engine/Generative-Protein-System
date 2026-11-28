@@ -153,3 +153,30 @@ test("an unchanged endpoint with no key writes nothing and returns null", async 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("deepseek-official writes the llm-deepseek section, never a pi-ai route", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gps-route-settings-deepseek-"));
+  try {
+    const file = join(dir, "settings.yaml");
+    await writeFile(file, "other:\n  keep: me\n");
+    const result = await applyRouteSettings({
+      home: dir,
+      provider: "deepseek-official",
+      model: "deepseek-v4-flash",
+      endpoint: "https://api.deepseek.com",
+      apiKey: "secret",
+    });
+    assert.deepEqual(result, { env: { DEEPSEEK_API_KEY: "secret" } });
+    const doc = parseYaml(await readFile(file, "utf8")) as {
+      "llm-pi-ai"?: unknown;
+      "llm-deepseek"?: { baseURL?: string; apiKeyEnv?: string };
+      other?: { keep?: string };
+    };
+    assert.equal(doc["llm-pi-ai"], undefined);
+    assert.equal(doc["llm-deepseek"]?.baseURL, "https://api.deepseek.com");
+    assert.equal(doc["llm-deepseek"]?.apiKeyEnv, "DEEPSEEK_API_KEY");
+    assert.equal(doc.other?.keep, "me");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

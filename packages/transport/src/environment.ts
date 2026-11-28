@@ -115,16 +115,22 @@ export class LocalEnvironmentProvider implements EnvironmentProvider {
       [...this.environments.keys(), ...this.inflight.keys()].filter(matches),
     );
     for (const key of keys) {
+      const environment = this.environments.get(key);
       this.environments.delete(key);
+      if (environment !== undefined) await environment.adapter.dispose?.();
       const pending = this.inflight.get(key);
       if (pending) {
         await pending.catch(() => {});
+        const built = this.environments.get(key);
         this.environments.delete(key);
+        if (built !== undefined && built !== environment) await built.adapter.dispose?.();
       }
     }
   }
 
   async dispose(_principal: Principal): Promise<void> {
+    const environments = [...this.environments.values()];
     this.environments.clear();
+    for (const environment of environments) await environment.adapter.dispose?.();
   }
 }

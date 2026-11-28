@@ -30,18 +30,20 @@ npm run build -w @gps/web
 ```
 
 Create `services/transport-service/.env` from the
-[configuration example](./services/transport-service/.env.example) and set the
-projects directory:
+[configuration example](./services/transport-service/.env.example):
 
 ```dotenv
 PROJECT_ROOT=/absolute/path/to/projects
-# Optional: credentials supplied through the environment
-# DEEPSEEK_API_KEY=<your-deepseek-api-key>
-# OLLAMA_LOCAL_API_KEY=ollama
+# Optional: one deployment model
+MODEL_PROVIDER=deepseek-official
+MODEL_NAME=deepseek-v4-flash
+MODEL_API_KEY=sk-...
 ```
 
-`.env` configures paths and optional credentials only; the model route is
-configured in the workbench, not in `.env`.
+`Settings → Model` lists every available model — dsh configuration, the `.env`
+model, and models added in the workbench — and lets the user select one. A
+selected model applies to the next turn automatically; wait for active runs to
+finish before switching.
 
 Start the service and web app in separate terminals:
 
@@ -51,8 +53,7 @@ npm start -w @gps/web
 ```
 
 Open <http://127.0.0.1:3000>. If no model is configured yet, open
-**Settings → Model**, enter the provider, model, endpoint, and credentials,
-then save and restart the service if prompted.
+**Settings → Model** and add or select one.
 
 Natural-language structure analysis also requires the
 [MolQL tool plugin](./packages/plugins/molql-tool-dsh/README.md). External
@@ -73,7 +74,7 @@ npm run pack -w @gps/desktop
 
 The installer is written to `apps/desktop/release` (Windows NSIS, macOS DMG,
 Linux AppImage or DEB). Install and open it; no further terminal command is
-needed. On first use, configure the model in **Settings → Model** if none is
+needed. On first use, add or select a model in **Settings → Model** if none is
 set.
 
 ## Features

@@ -57,6 +57,28 @@ test("release with a worktree drops only that one", async () => {
   assert.notEqual(first, rebuilt);
 });
 
+test("release disposes the cached adapter", async () => {
+  let disposed = 0;
+  const disposeAdapter = (): RuntimeAdapter => ({
+    runtime: "fake",
+    init: async () => {},
+    run: async function* () {},
+    abort: () => {},
+    dispose: async () => {
+      disposed += 1;
+    },
+  });
+  const provider = new LocalEnvironmentProvider({
+    environmentFor: async () => ({ adapter: disposeAdapter(), workspace: new NullWorkspace() }),
+  });
+  await provider.acquire(principal, "p1", "main");
+  await provider.release?.(principal, "p1");
+  assert.equal(disposed, 1);
+  await provider.acquire(principal, "p1", "main");
+  await provider.dispose(principal);
+  assert.equal(disposed, 2);
+});
+
 test("release during an in-flight acquire prevents re-caching", async () => {
   let resolveBuild!: () => void;
   const gate = new Promise<void>((resolve) => { resolveBuild = resolve; });

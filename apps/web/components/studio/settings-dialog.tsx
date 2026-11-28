@@ -16,6 +16,7 @@ import {
   DEFAULT_SETTINGS_API,
   fetchSettings,
   updateSettings,
+  type ModelProfilePatch,
   type RuntimeSettingsPatch,
   type RuntimeSettingsView,
 } from "@gps/transport-client";
@@ -35,11 +36,12 @@ export function SettingsDialog() {
   const projectId = useStudioStore((s) => s.projectId);
   const worktreeId = useStudioStore((s) => s.activeWorktreeId);
   const [view, setView] = React.useState<RuntimeSettingsView | null>(null);
-  const [provider, setProvider] = React.useState("");
-  const [model, setModel] = React.useState("");
-  const [endpoint, setEndpoint] = React.useState("");
-  const [apiKey, setApiKey] = React.useState("");
-  const [clearKey, setClearKey] = React.useState(false);
+  const [activeModelId, setActiveModelId] = React.useState<string | null>(null);
+  const [draftProfiles, setDraftProfiles] = React.useState<ModelProfilePatch[]>([]);
+  const [newProvider, setNewProvider] = React.useState("");
+  const [newModel, setNewModel] = React.useState("");
+  const [newEndpoint, setNewEndpoint] = React.useState("");
+  const [newApiKey, setNewApiKey] = React.useState("");
   const [subagentsWindow, setSubagentsWindow] = React.useState("");
   const [subagentsWindowCleared, setSubagentsWindowCleared] = React.useState(false);
   const [threadVisibleCount, setThreadVisibleCount] = React.useState("");
@@ -56,11 +58,21 @@ export function SettingsDialog() {
       .then((next) => {
         if (!active) return;
         setView(next);
-        setProvider(next.model.provider ?? "");
-        setModel(next.model.model ?? "");
-        setEndpoint(next.model.endpoint ?? "");
-        setApiKey("");
-        setClearKey(false);
+        setActiveModelId(next.activeModelId ?? null);
+        setDraftProfiles(
+          (next.models ?? [])
+            .filter((entry) => entry.source === "settings")
+            .map((entry) => ({
+              id: entry.id.replace(/^settings:/, ""),
+              provider: entry.provider,
+              model: entry.model,
+              ...(entry.endpoint === undefined ? {} : { endpoint: entry.endpoint }),
+            })),
+        );
+        setNewProvider("");
+        setNewModel("");
+        setNewEndpoint("");
+        setNewApiKey("");
         const n = next.subagents?.visibleWindowHours;
         setSubagentsWindow(n === undefined ? "" : String(n));
         setSubagentsWindowCleared(false);
@@ -83,12 +95,8 @@ export function SettingsDialog() {
     setStatus("saving");
     setError(null);
     const patch: RuntimeSettingsPatch = {
-      model: {
-        provider: provider.trim(),
-        model: model.trim(),
-        endpoint: endpoint.trim(),
-        ...(clearKey ? { apiKey: null } : apiKey !== "" ? { apiKey } : {}),
-      },
+      modelProfiles: draftProfiles,
+      activeModelId,
     };
     // Blank + not an explicit reset = leave the stored subagents window untouched.
     if (!(subagentsWindow === "" && !subagentsWindowCleared)) {
@@ -105,8 +113,11 @@ export function SettingsDialog() {
     try {
       const next = await updateSettings(SETTINGS_API, patch);
       setView(next);
-      setApiKey("");
-      setClearKey(false);
+      setActiveModelId(next.activeModelId ?? null);
+      setNewProvider("");
+      setNewModel("");
+      setNewEndpoint("");
+      setNewApiKey("");
       setStatus("saved");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -115,11 +126,33 @@ export function SettingsDialog() {
   };
 
   const canRestart = Boolean(desktopBridge()?.restartHost);
-  const keyState = clearKey
-    ? "will clear on save"
-    : view?.model.apiKeyConfigured
-      ? "configured"
-      : "not configured";
+
+  const addProfile = (): void => {
+    const provider = newProvider.trim();
+    const model = newModel.trim();
+    if (!provider || !model) return;
+    const id = `model-${Date.now().toString(36)}`;
+    const endpoint = newEndpoint.trim();
+    setDraftProfiles((profiles) => [
+      ...profiles,
+      {
+        id,
+        provider,
+        model,
+        ...(endpoint === "" ? {} : { endpoint }),
+        ...(newApiKey === "" ? {} : { apiKey: newApiKey }),
+      },
+    ]);
+    setActiveModelId(`settings:${id}`);
+    setNewProvider("");
+    setNewModel("");
+    setNewEndpoint("");
+    setNewApiKey("");
+  };
+  const removeProfile = (id: string): void => {
+    setDraftProfiles((profiles) => profiles.filter((profile) => profile.id !== id));
+    if (activeModelId === `settings:${id}`) setActiveModelId(null);
+  };
 
   return (
     <Dialog
@@ -128,8 +161,7 @@ export function SettingsDialog() {
         if (next) return;
         // Escape/backdrop/Close: drop any typed plaintext key so it cannot
         // linger in memory until the dialog is reopened.
-        setApiKey("");
-        setClearKey(false);
+        setNewApiKey("");
         closeSettings();
       }}
     >
@@ -140,7 +172,7 @@ export function SettingsDialog() {
             Settings
           </DialogTitle>
           <DialogDescription>
-            Deployment configuration. Saving persists it; a service restart applies it.
+            Deployment configuration. A model change applies to the next turn automatically.
           </DialogDescription>
         </DialogHeader>
         <Tabs defaultValue="model" orientation="vertical" className="min-h-0 flex-1">
@@ -169,48 +201,103 @@ export function SettingsDialog() {
                   </p>
                 ) : null}
                 <section className="space-y-3">
-                  <h3 className="text-sm font-semibold">Model</h3>
-                  <label className="grid gap-1 text-xs">
-                    <span className="text-muted-foreground">Provider</span>
-                    <Input value={provider} onChange={(e) => setProvider(e.target.value)} placeholder="e.g. ollama-local" />
-                  </label>
-                  <label className="grid gap-1 text-xs">
-                    <span className="text-muted-foreground">Model</span>
-                    <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder="e.g. qwen3.8:latest" />
-                  </label>
-                  <label className="grid gap-1 text-xs">
-                    <span className="text-muted-foreground">Endpoint</span>
-                    <Input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} placeholder="https://host/v1" />
-                  </label>
+                  <h3 className="text-sm font-semibold">Models</h3>
+                  {view && (view.models ?? []).length > 0 ? (
+                    <ul className="space-y-2">
+                      {(view.models ?? []).map((entry) => (
+                        <li key={entry.id} className="flex items-start gap-3 rounded-md border p-3">
+                          <input
+                            type="radio"
+                            name="active-model"
+                            className="mt-1"
+                            checked={activeModelId === entry.id}
+                            onChange={() => setActiveModelId(entry.id)}
+                            aria-label={`Use ${entry.provider}/${entry.model}`}
+                          />
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 text-sm">
+                              <span className="font-medium">{entry.provider}</span>
+                              <span className="text-muted-foreground">/</span>
+                              <span>{entry.model}</span>
+                              <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">
+                                {entry.source}
+                              </span>
+                            </div>
+                            {entry.endpoint ? (
+                              <p className="truncate text-xs text-muted-foreground">{entry.endpoint}</p>
+                            ) : null}
+                            <p className="text-xs text-muted-foreground">
+                              {entry.apiKeyConfigured ? "API key configured" : "No API key"}
+                            </p>
+                          </div>
+                          {entry.source === "settings" ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => removeProfile(entry.id.replace(/^settings:/, ""))}
+                            >
+                              Remove
+                            </Button>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      No model configured. Add one below, or configure dsh / .env.
+                    </p>
+                  )}
                 </section>
                 <section className="space-y-3">
-                  <h3 className="text-sm font-semibold">Model API</h3>
-                  <label className="grid gap-1 text-xs">
-                    <span className="text-muted-foreground">API key · {keyState}</span>
-                    <Input
-                      type="password"
-                      autoComplete="off"
-                      value={apiKey}
-                      onChange={(e) => {
-                        setApiKey(e.target.value);
-                        setClearKey(false);
-                      }}
-                      placeholder={view?.model.apiKeyConfigured ? "•••• (leave blank to keep)" : "not set"}
-                    />
-                  </label>
-                  {view?.model.apiKeyConfigured ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => {
-                        setApiKey("");
-                        setClearKey(true);
-                      }}
-                    >
-                      Clear key
-                    </Button>
-                  ) : null}
+                  <h3 className="text-sm font-semibold">Add model</h3>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="grid gap-1 text-xs">
+                      <span className="text-muted-foreground">Provider</span>
+                      <Input
+                        value={newProvider}
+                        onChange={(e) => setNewProvider(e.target.value)}
+                        placeholder="e.g. ollama-local"
+                      />
+                    </label>
+                    <label className="grid gap-1 text-xs">
+                      <span className="text-muted-foreground">Model</span>
+                      <Input
+                        value={newModel}
+                        onChange={(e) => setNewModel(e.target.value)}
+                        placeholder="e.g. qwen3.8:latest"
+                      />
+                    </label>
+                    <label className="grid gap-1 text-xs">
+                      <span className="text-muted-foreground">Endpoint · optional</span>
+                      <Input
+                        value={newEndpoint}
+                        onChange={(e) => setNewEndpoint(e.target.value)}
+                        placeholder="http://localhost:11434/v1"
+                      />
+                    </label>
+                    <label className="grid gap-1 text-xs">
+                      <span className="text-muted-foreground">API key · optional</span>
+                      <Input
+                        type="password"
+                        autoComplete="off"
+                        value={newApiKey}
+                        onChange={(e) => setNewApiKey(e.target.value)}
+                        placeholder="leave blank if not required"
+                      />
+                    </label>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      addProfile();
+                      setStatus("idle");
+                    }}
+                    disabled={!newProvider.trim() || !newModel.trim()}
+                  >
+                    Add
+                  </Button>
                 </section>
                 <div className="flex items-center gap-3">
                   <Button type="button" onClick={() => void save()} disabled={status === "saving"}>
@@ -227,7 +314,9 @@ export function SettingsDialog() {
                     </Button>
                   ) : null}
                   {status === "saved" ? (
-                    <span className="text-xs text-muted-foreground">Saved — restart the service to apply.</span>
+                    <span className="text-xs text-muted-foreground">
+                      Saved — the next turn uses the selected model.
+                    </span>
                   ) : null}
                   {error ? <span className="text-xs text-destructive">{error}</span> : null}
                 </div>

@@ -237,6 +237,12 @@ export interface RuntimeAdapter {
   /** Abort the in-flight run, if any. */
   abort(reason?: string): void;
   /**
+   * Release runtime resources when this environment is evicted (e.g. a live
+   * model switch). OPTIONAL: the service calls it through the environment
+   * provider before dropping the cached adapter.
+   */
+  dispose?(): Promise<void> | void;
+  /**
    * Resolve a pending approval. OPTIONAL: gate on `capabilities.approvals`
    * (see `RuntimeCapabilities`) rather than forcing every non-approving runtime
    * to write a no-op.

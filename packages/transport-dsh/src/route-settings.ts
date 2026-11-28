@@ -45,7 +45,10 @@ export async function applyRouteSettings(
     if ((err as { code?: string }).code !== "ENOENT") throw err;
   }
   const doc = parseDocument(text);
-  const routePath = ["llm-pi-ai", "providers", input.provider];
+  // `deepseek-official` is registered by dsh's own llm-deepseek adapter; its
+  // settings live at the `llm-deepseek:` root, not under llm-pi-ai.providers.
+  const isDeepSeek = input.provider === "deepseek-official";
+  const routePath = isDeepSeek ? ["llm-deepseek"] : ["llm-pi-ai", "providers", input.provider];
 
   // An endpoint-only call must not invent a credential name: the route may get
   // its key from an ambient env var whose NAME this function cannot know. Only a
@@ -56,11 +59,13 @@ export async function applyRouteSettings(
   if (!changesEndpoint && !input.apiKey) return null;
 
   if (input.endpoint !== undefined) doc.setIn([...routePath, "baseURL"], input.endpoint);
-  if (doc.getIn([...routePath, "api"]) === undefined) {
-    doc.setIn([...routePath, "api"], "openai-completions");
-  }
-  if (doc.getIn([...routePath, "models"]) === undefined && input.model) {
-    doc.setIn([...routePath, "models"], [{ id: input.model }]);
+  if (!isDeepSeek) {
+    if (doc.getIn([...routePath, "api"]) === undefined) {
+      doc.setIn([...routePath, "api"], "openai-completions");
+    }
+    if (doc.getIn([...routePath, "models"]) === undefined && input.model) {
+      doc.setIn([...routePath, "models"], [{ id: input.model }]);
+    }
   }
 
   let credentialName: string | undefined;
@@ -69,7 +74,9 @@ export async function applyRouteSettings(
     credentialName =
       typeof existingKeyEnv === "string" && existingKeyEnv !== ""
         ? existingKeyEnv
-        : credentialEnvName(input.provider);
+        : isDeepSeek
+          ? "DEEPSEEK_API_KEY"
+          : credentialEnvName(input.provider);
     if (credentialName !== existingKeyEnv) doc.setIn([...routePath, "apiKeyEnv"], credentialName);
   }
 

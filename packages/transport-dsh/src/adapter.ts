@@ -276,6 +276,11 @@ export class DshRuntimeAdapter implements RuntimeAdapter {
     // The binding is the launch surface; process.env is a single-user fallback
     // for keys the binding leaves unset.
     const env = (key: string): string | undefined => process.env[key];
+    if (binding.requireModel === true) {
+      throw new Error(
+        "No model configured. Choose one in Settings → Model or set MODEL_PROVIDER / MODEL_NAME in .env.",
+      );
+    }
     const profile = binding.profile ?? env("DSH_PROFILE") ?? DEFAULT_PROFILE;
     const dshHome = binding.home ?? env("DSH_HOME");
     // The agent's working directory MUST be the active Project's workspace —
@@ -575,6 +580,24 @@ export class DshRuntimeAdapter implements RuntimeAdapter {
    */
   abort(reason?: string): void {
     for (const runtime of this.runtimes.values()) runtime.abort(reason);
+  }
+
+  /**
+   * Drop this adapter's child generation when its cached Environment is
+   * evicted (a live model switch). In-flight runs are aborted; the next
+   * acquisition builds a new child with the newly selected route.
+   */
+  async dispose(): Promise<void> {
+    for (const runtime of this.runtimes.values()) runtime.abort("environment released");
+    this.runtimes.clear();
+    this.closeAssistantStream();
+    this.assistantStreamAttached = false;
+    this.subagentWatchAttached = false;
+    const client = this.client;
+    this.client = null;
+    this.ready = null;
+    this.behavior = null;
+    if (client) await client.close();
   }
 
   /**

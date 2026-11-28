@@ -30,16 +30,19 @@ npm run build -w @gps/web
 ```
 
 参考 [配置示例](./services/transport-service/.env.example)，创建
-`services/transport-service/.env`，设置项目目录：
+`services/transport-service/.env`：
 
 ```dotenv
 PROJECT_ROOT=/absolute/path/to/projects
-# 可选：通过环境变量提供凭据
-# DEEPSEEK_API_KEY=<your-deepseek-api-key>
-# OLLAMA_LOCAL_API_KEY=ollama
+# 可选：一个部署默认模型
+MODEL_PROVIDER=deepseek-official
+MODEL_NAME=deepseek-v4-flash
+MODEL_API_KEY=sk-...
 ```
 
-`.env` 只配置路径和可选凭据；模型 route 在工作台中配置，不写入 `.env`。
+`Settings → Model` 会列出所有可用模型——dsh 配置、`.env` 配置以及工作台中
+新增的模型——用户可以从中选择一个。切换后的模型会在下一次对话自动生效；
+如果当前有任务在运行，请等待任务结束后再切换。
 
 在两个终端分别启动 service 和 Web：
 
@@ -49,8 +52,7 @@ npm start -w @gps/web
 ```
 
 打开 <http://127.0.0.1:3000>。如果尚未配置模型，进入
-**Settings → Model**，填写 provider、model、endpoint 和凭据；保存后按提示
-重启 service。
+**Settings → Model** 新增或选择一个模型。
 
 自然语言结构分析还需要部署
 [MolQL 工具插件](./packages/plugins/molql-tool-dsh/README.md)。外部科学服务和
@@ -70,7 +72,7 @@ npm run pack -w @gps/desktop
 
 安装包生成在 `apps/desktop/release`（Windows NSIS、macOS DMG、Linux
 AppImage 或 DEB）。安装后直接打开即可，不需要再执行终端命令。首次使用时，
-如果尚未配置模型，在 **Settings → Model** 中配置。
+如果尚未配置模型，在 **Settings → Model** 中新增或选择。
 
 ## 主要功能
 

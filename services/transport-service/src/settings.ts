@@ -13,6 +13,8 @@ import type {
   HpcEndpointSettings,
   HpcSettings,
   HpcSettingsPatch,
+  ModelProfile,
+  ModelProfilePatch,
   ModelSettings,
   RuntimeSettings,
   RuntimeSettingsPatch,
@@ -23,6 +25,7 @@ import type {
   ThreadSettingsPatch,
 } from "@gps/transport";
 import { isSafeRemotePath, isValidEndpointId } from "@gps/hpc";
+import { buildModelCatalog } from "./model-catalog.js";
 import { parseMcpSettings } from "./mcp/codec.js";
 
 export function resolveSettingsPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -34,6 +37,7 @@ export function resolveSettingsPath(env: NodeJS.ProcessEnv = process.env): strin
 export function emptySettings(): RuntimeSettings {
   return {
     model: {},
+    modelProfiles: [],
     plugins: {},
     agent: {},
     subagents: {},
@@ -45,6 +49,59 @@ export function emptySettings(): RuntimeSettings {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const MODEL_PROFILE_ID = /^[A-Za-z0-9_-]{1,32}$/;
+
+/** Validate a model-profile list persisted in the settings file or sent by PUT. */
+function parseModelProfiles(value: unknown): { profiles: ModelProfile[]; errors: string[] } {
+  if (value === undefined) return { profiles: [], errors: [] };
+  if (!Array.isArray(value)) return { profiles: [], errors: ["modelProfiles must be an array"] };
+  const profiles: ModelProfile[] = [];
+  const errors: string[] = [];
+  const seen = new Set<string>();
+  for (let index = 0; index < value.length; index += 1) {
+    const raw = value[index];
+    const label = `modelProfiles[${index}]`;
+    if (!isPlainObject(raw)) {
+      errors.push(`${label} must be an object`);
+      continue;
+    }
+    const id = typeof raw.id === "string" ? raw.id : "";
+    const provider = typeof raw.provider === "string" ? raw.provider.trim() : "";
+    const model = typeof raw.model === "string" ? raw.model.trim() : "";
+    if (!MODEL_PROFILE_ID.test(id)) {
+      errors.push(`${label}.id must match [A-Za-z0-9_-]{1,32}`);
+      continue;
+    }
+    if (seen.has(id)) {
+      errors.push(`${label}.id duplicates "${id}"`);
+      continue;
+    }
+    if (!provider) {
+      errors.push(`${label}.provider is required`);
+      continue;
+    }
+    if (!model) {
+      errors.push(`${label}.model is required`);
+      continue;
+    }
+    const endpoint = typeof raw.endpoint === "string" && raw.endpoint !== "" ? raw.endpoint : undefined;
+    if (endpoint !== undefined && !/^https?:\/\//.test(endpoint)) {
+      errors.push(`${label}.endpoint must be an http(s) URL`);
+      continue;
+    }
+    const apiKey = typeof raw.apiKey === "string" ? raw.apiKey : undefined;
+    seen.add(id);
+    profiles.push({
+      id,
+      provider,
+      model,
+      ...(endpoint === undefined ? {} : { endpoint }),
+      ...(apiKey === undefined ? {} : { apiKey }),
+    });
+  }
+  return { profiles, errors };
 }
 
 /** A plain hostname / IPv4 / IPv6-literal / ssh-config alias — first char alnum. */
@@ -148,8 +205,17 @@ export async function loadSettings(path: string): Promise<RuntimeSettings> {
     for (const error of mcp.errors) {
       console.warn(`[transport-service] ignoring invalid MCP server in ${path}: ${error}`);
     }
+    const modelProfiles = parseModelProfiles(parsed.modelProfiles);
+    for (const error of modelProfiles.errors) {
+      console.warn(`[transport-service] ignoring invalid model profile in ${path}: ${error}`);
+    }
+    const activeModelId = typeof parsed.activeModelId === "string" && parsed.activeModelId !== ""
+      ? parsed.activeModelId
+      : undefined;
     return {
       model: isPlainObject(parsed.model) ? (parsed.model as ModelSettings) : {},
+      modelProfiles: modelProfiles.profiles,
+      ...(activeModelId === undefined ? {} : { activeModelId }),
       plugins: isPlainObject(parsed.plugins) ? parsed.plugins : {},
       agent: isPlainObject(parsed.agent) ? parsed.agent : {},
       subagents: isPlainObject(parsed.subagents) ? (parsed.subagents as SubagentSettings) : {},
@@ -177,7 +243,7 @@ export async function saveSettings(path: string, settings: RuntimeSettings): Pro
 }
 
 export function mergeSettings(current: RuntimeSettings, patch: RuntimeSettingsPatch): RuntimeSettings {
-  const model: ModelSettings = { ...current.model };
+  let model: ModelSettings = { ...current.model };
   if (patch.model) {
     // An empty-string provider/model/endpoint is a CLEAR: `applySettingsToEnv`
     // uses truthiness, so persisting "" would invisibly lose to the ambient env
@@ -194,6 +260,42 @@ export function mergeSettings(current: RuntimeSettings, patch: RuntimeSettingsPa
       else if (patch.model.apiKey !== undefined) model.apiKey = patch.model.apiKey;
     }
   }
+  // Settings-owned model profiles are a list replace. Secret maps follow the
+  // write-only rule per profile id: absent keeps, null deletes, string replaces.
+  let modelProfiles: ModelProfile[] = [...(current.modelProfiles ?? [])];
+  if (patch.modelProfiles !== undefined) {
+    if (patch.modelProfiles === null) {
+      modelProfiles = [];
+    } else {
+      const previous = new Map((current.modelProfiles ?? []).map((profile) => [profile.id, profile]));
+      modelProfiles = patch.modelProfiles.map((profile: ModelProfilePatch) => {
+        const existing = previous.get(profile.id);
+        const apiKey =
+          profile.apiKey === null
+            ? undefined
+            : profile.apiKey !== undefined
+              ? profile.apiKey
+              : existing?.apiKey ??
+                (profile.id === "legacy" ? current.model.apiKey : undefined);
+        return {
+          id: profile.id,
+          provider: profile.provider,
+          model: profile.model,
+          ...(profile.endpoint === undefined ? {} : { endpoint: profile.endpoint }),
+          ...(apiKey === undefined ? {} : { apiKey }),
+        };
+      });
+    }
+    // The profile list is now authoritative; retire the legacy single-model
+    // section so a removed legacy row cannot reappear from the old field.
+    model = {};
+  }
+  const activeModelId =
+    patch.activeModelId === null
+      ? undefined
+      : patch.activeModelId !== undefined
+        ? patch.activeModelId
+        : current.activeModelId;
   const subagents: SubagentSettings = { ...(current.subagents ?? {}) };
   if (patch.subagents !== undefined && "visibleWindowHours" in patch.subagents) {
     const value = patch.subagents.visibleWindowHours;
@@ -216,6 +318,8 @@ export function mergeSettings(current: RuntimeSettings, patch: RuntimeSettingsPa
   }
   return {
     model,
+    modelProfiles,
+    ...(activeModelId === undefined ? {} : { activeModelId }),
     plugins: patch.plugins ? { ...current.plugins, ...patch.plugins } : current.plugins,
     agent: patch.agent ? { ...current.agent, ...patch.agent } : current.agent,
     subagents,
@@ -230,9 +334,27 @@ export function viewOf(
   settingsPath: string,
   env: NodeJS.ProcessEnv,
 ): RuntimeSettingsView {
-  const { apiKey, ...model } = settings.model;
+  const catalog = buildModelCatalog(settings, env);
+  const activeView = catalog.models.find((profile) => profile.id === catalog.activeModelId);
+  const legacyModel = settings.model;
+  const modelView =
+    activeView !== undefined
+      ? {
+          provider: activeView.provider,
+          model: activeView.model,
+          ...(activeView.endpoint === undefined ? {} : { endpoint: activeView.endpoint }),
+          apiKeyConfigured: activeView.apiKeyConfigured,
+        }
+      : {
+          ...(legacyModel.provider === undefined ? {} : { provider: legacyModel.provider }),
+          ...(legacyModel.model === undefined ? {} : { model: legacyModel.model }),
+          ...(legacyModel.endpoint === undefined ? {} : { endpoint: legacyModel.endpoint }),
+          apiKeyConfigured: legacyModel.apiKey !== undefined,
+        };
   return {
-    model: { ...model, apiKeyConfigured: Boolean(apiKey) },
+    model: modelView,
+    models: catalog.models,
+    ...(catalog.activeModelId === undefined ? {} : { activeModelId: catalog.activeModelId }),
     plugins: settings.plugins,
     agent: settings.agent,
     subagents: { ...(settings.subagents ?? {}) },
@@ -249,11 +371,34 @@ export function applySettingsToEnv(
   settings: RuntimeSettings,
 ): NodeJS.ProcessEnv {
   const next: NodeJS.ProcessEnv = { ...env };
-  const { provider, model, endpoint, apiKey } = settings.model;
-  if (provider) next.DSH_PROVIDER = provider;
-  if (model) next.DSH_MODEL = model;
-  if (endpoint) next.GPS_MODEL_ENDPOINT = endpoint;
-  if (apiKey) next.GPS_MODEL_API_KEY = apiKey;
+  const catalog = buildModelCatalog(settings, env);
+  const active = catalog.active;
+  if (active !== undefined) {
+    delete next.GPS_REQUIRE_MODEL;
+    next.DSH_PROVIDER = active.provider;
+    next.DSH_MODEL = active.model;
+    // A dsh-sourced profile already owns its route in <DSH_HOME>/settings.yaml;
+    // endpoint/key must not be rewritten over it. Env/settings profiles carry
+    // the route facts the adapter applies.
+    if (active.source === "dsh") {
+      delete next.GPS_MODEL_ENDPOINT;
+      delete next.GPS_MODEL_API_KEY;
+    } else {
+      if (active.endpoint !== undefined) next.GPS_MODEL_ENDPOINT = active.endpoint;
+      else delete next.GPS_MODEL_ENDPOINT;
+      if (active.apiKey !== undefined) next.GPS_MODEL_API_KEY = active.apiKey;
+      else delete next.GPS_MODEL_API_KEY;
+    }
+  } else {
+    // No selectable model exists. The adapter sees this service-owned flag and
+    // fails with an actionable message instead of silently using a hidden
+    // DeepSeek default.
+    next.GPS_REQUIRE_MODEL = "1";
+    delete next.DSH_PROVIDER;
+    delete next.DSH_MODEL;
+    delete next.GPS_MODEL_ENDPOINT;
+    delete next.GPS_MODEL_API_KEY;
+  }
   // The full enabled catalog rides the dsh binding; the dsh adapter filters it
   // to the active Project and passes only that slice to its child. The name
   // contains SECRET so the harness's subprocess scrub keeps it out of ordinary
@@ -291,6 +436,55 @@ export function parseSettingsPatch(
       model.apiKey = value;
     }
     patch.model = model;
+  }
+  if ("modelProfiles" in body) {
+    const raw = body.modelProfiles;
+    if (raw === null) {
+      patch.modelProfiles = null;
+    } else if (!Array.isArray(raw)) {
+      return { error: "modelProfiles must be an array or null" };
+    } else {
+      const profiles: ModelProfilePatch[] = [];
+      const seen = new Set<string>();
+      for (let index = 0; index < raw.length; index += 1) {
+        const value = raw[index];
+        const label = `modelProfiles[${index}]`;
+        if (!isPlainObject(value)) return { error: `${label} must be an object` };
+        const id = typeof value.id === "string" ? value.id : "";
+        const provider = typeof value.provider === "string" ? value.provider.trim() : "";
+        const model = typeof value.model === "string" ? value.model.trim() : "";
+        if (!MODEL_PROFILE_ID.test(id)) {
+          return { error: `${label}.id must match [A-Za-z0-9_-]{1,32}` };
+        }
+        if (seen.has(id)) return { error: `${label}.id duplicates "${id}"` };
+        if (!provider) return { error: `${label}.provider is required` };
+        if (!model) return { error: `${label}.model is required` };
+        const endpoint = value.endpoint;
+        if (endpoint !== undefined && (typeof endpoint !== "string" || (endpoint !== "" && !/^https?:\/\//.test(endpoint)))) {
+          return { error: `${label}.endpoint must be an http(s) URL` };
+        }
+        const apiKey = value.apiKey;
+        if (apiKey !== undefined && apiKey !== null && typeof apiKey !== "string") {
+          return { error: `${label}.apiKey must be a string or null` };
+        }
+        seen.add(id);
+        profiles.push({
+          id,
+          provider,
+          model,
+          ...(typeof endpoint === "string" && endpoint !== "" ? { endpoint } : {}),
+          ...(apiKey === undefined ? {} : { apiKey }),
+        });
+      }
+      patch.modelProfiles = profiles;
+    }
+  }
+  if ("activeModelId" in body) {
+    const value = body.activeModelId;
+    if (value !== null && typeof value !== "string") {
+      return { error: "activeModelId must be a string or null" };
+    }
+    patch.activeModelId = value === "" ? null : value;
   }
   if ("plugins" in body) {
     if (!isPlainObject(body.plugins)) return { error: "plugins must be an object" };

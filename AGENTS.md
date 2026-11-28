@@ -51,14 +51,16 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
 - `npm install` — install all workspaces
 - `npm run dev` — run service (3001) and web (3000) together via concurrently
 - `npm run dev:service` / `npm run dev:web` — individually
-- The service runs **dsh**. Provider/model resolve from the workbench Settings →
-  Model, then the harness's `agent-default-model`, then a single configured
-  `llm-pi-ai` route; `deepseek-official`/`deepseek-v4-flash` is the last resort
-  (with a warning). `DSH_*` launch knobs cannot be spelled in `.env`: the
-  harness child reads the LAUNCHER's cwd `.env` as its project layer and
-  hard-refuses any `DSH_*`/`XDG_*`/`DYLD_*` key there; an exported `DSH_*` wins.
-  The route's credential NAME (`apiKeyEnv`, e.g. `OLLAMA_LOCAL_API_KEY`) is a
-  legal `.env` line and is inherited by the child.
+- The service runs **dsh**. Provider/model resolve from the merged Settings
+  catalog: the user's manual selection, then `.env` `MODEL_*` (one profile),
+  then the harness's `agent-default-model`, then a configured `llm-pi-ai` route.
+  There is no hidden provider fallback. A model change releases cached
+  environments (the next turn starts a fresh dsh child); an active run answers
+  409 instead of being interrupted. `DSH_*` launch knobs cannot be spelled in
+  `.env`: the harness child reads the LAUNCHER's cwd `.env` as its project layer
+  and hard-refuses any `DSH_*`/`XDG_*`/`DYLD_*` key there; an exported `DSH_*`
+  wins. The route's credential NAME (`apiKeyEnv`, e.g. `OLLAMA_LOCAL_API_KEY`)
+  is a legal `.env` line and is inherited by the child.
 - `npm run dev:desktop` — the Electron shell against the already-running dev pair
   (`DESKTOP_DEV_URL`, default http://localhost:3000). The packaged app instead
   builds `apps/web` with `NEXT_OUTPUT=standalone` (`npm run build:web:standalone`,

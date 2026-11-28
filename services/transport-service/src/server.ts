@@ -60,6 +60,7 @@ import {
   saveSettings,
   viewOf,
 } from "./settings.js";
+import { buildModelCatalog } from "./model-catalog.js";
 import { parseSkillInstall, parseSkillRemove, sendSkillError } from "./skills.js";
 import { computeMeasurements, MeasurementError } from "./measurements.js";
 import { STRUCTURE_MAX_BYTES } from "./structure.js";
@@ -179,8 +180,39 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     }
     const parsed = parseSettingsPatch(request.body);
     if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
-    const next = mergeSettings(await loadSettings(settingsPath), parsed.patch);
+    const current = await loadSettings(settingsPath);
+    const next = mergeSettings(current, parsed.patch);
+    const nextCatalog = buildModelCatalog(next, process.env);
+    if (next.activeModelId !== undefined && !nextCatalog.models.some((profile) => profile.id === next.activeModelId)) {
+      return reply.code(400).send({ error: `activeModelId "${next.activeModelId}" does not name an available model` });
+    }
+    const before = buildModelCatalog(current, process.env).active;
+    const after = nextCatalog.active;
+    const modelChanged =
+      before?.source !== after?.source ||
+      before?.provider !== after?.provider ||
+      before?.model !== after?.model ||
+      before?.endpoint !== after?.endpoint ||
+      before?.apiKey !== after?.apiKey;
+    if (modelChanged && activeRuns.size > 0) {
+      return reply.code(409).send({
+        error:
+          "a model change cannot be applied while a run is active; wait for it to finish or stop it first",
+      });
+    }
     await saveSettings(settingsPath, next);
+    if (modelChanged) {
+      // The dsh child's provider/model is fixed at initialize. Evict every
+      // cached environment so the next request builds a child with the new
+      // selection; dispose() also closes the old child.
+      try {
+        for (const project of await directory.listProjects({ includeArchived: true })) {
+          await backend.environments.release?.(principal, project.id);
+        }
+      } catch (err) {
+        console.error("[transport-service] releasing environments after a model change failed", err);
+      }
+    }
     return viewOf(next, settingsPath, process.env);
   });
 

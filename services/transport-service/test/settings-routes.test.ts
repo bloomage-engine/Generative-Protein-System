@@ -159,3 +159,55 @@ test("a non-local non-manager principal can GET but not PUT", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("PUT /api/settings stores multiple model profiles and redacts their keys", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gps-settings-routes-models-"));
+  try {
+    await withServer(join(dir, "settings.json"), async (base) => {
+      const body = {
+        modelProfiles: [
+          {
+            id: "lab",
+            provider: "ollama-local",
+            model: "qwen3.8:latest",
+            endpoint: "http://localhost:11434/v1",
+            apiKey: "secret-key",
+          },
+        ],
+        activeModelId: "settings:lab",
+      };
+      const put = await fetch(`${base}/api/settings`, {
+        method: "PUT",
+        headers: json,
+        body: JSON.stringify(body),
+      });
+      assert.equal(put.status, 200);
+      const view = (await put.json()) as {
+        models: Array<{ id: string; source: string; apiKeyConfigured: boolean }>;
+        activeModelId?: string;
+      };
+      assert.equal(view.activeModelId, "settings:lab");
+      const profile = view.models.find((entry) => entry.id === "settings:lab");
+      assert.equal(profile?.source, "settings");
+      assert.equal(profile?.apiKeyConfigured, true);
+      assert.ok(!JSON.stringify(view).includes("secret-key"), "the view never carries the key");
+
+      const edited = await fetch(`${base}/api/settings`, {
+        method: "PUT",
+        headers: json,
+        body: JSON.stringify({
+          modelProfiles: [{ id: "lab", provider: "ollama-local", model: "qwen3.8:14b" }],
+        }),
+      });
+      assert.equal(edited.status, 200);
+      const next = (await edited.json()) as {
+        models: Array<{ id: string; model: string; apiKeyConfigured: boolean }>;
+      };
+      const kept = next.models.find((entry) => entry.id === "settings:lab");
+      assert.equal(kept?.model, "qwen3.8:14b");
+      assert.equal(kept?.apiKeyConfigured, true, "an omitted key is kept by profile id");
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

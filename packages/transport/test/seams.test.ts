@@ -82,6 +82,7 @@ test("the settings contract types are importable and usable", () => {
   const patch: RuntimeSettingsPatch = { model: modelPatch, plugins: { a: 1 } };
   const view: RuntimeSettingsView = {
     model: { provider: model.provider, apiKeyConfigured: true },
+    models: [],
     plugins: {},
     agent: {},
     subagents: {},

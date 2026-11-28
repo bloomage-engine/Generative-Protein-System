@@ -24,6 +24,17 @@ import {
 
 const VIEW = {
   model: { provider: "ollama-local", model: "qwen3.8:latest", endpoint: "http://h/v1", apiKeyConfigured: true },
+  models: [
+    {
+      id: "env:model",
+      source: "env",
+      provider: "ollama-local",
+      model: "qwen3.8:latest",
+      endpoint: "http://h/v1",
+      apiKeyConfigured: true,
+    },
+  ],
+  activeModelId: "env:model",
   plugins: {},
   agent: {},
   runtime: "dsh",
@@ -72,12 +83,16 @@ test(
       await page.getByRole("tab", { name: "Model" }).click();
 
       await page.getByLabel("Provider").fill("from-ui");
+      await page.getByLabel("Model", { exact: true }).fill("from-ui-model");
+      await page.getByRole("button", { name: "Add" }).click();
       await page.getByRole("button", { name: "Save" }).click();
-      await page.getByText(/Saved — restart the service/).waitFor({ timeout: 10_000 });
+      await page.getByText(/Saved — the next turn uses the selected model/).waitFor({ timeout: 10_000 });
 
       assert.equal(puts.length, 1);
-      assert.equal(puts[0].model.provider, "from-ui");
-      assert.ok(!("apiKey" in puts[0].model), "an untouched key is not sent");
+      assert.equal(puts[0].modelProfiles[0].provider, "from-ui");
+      assert.equal(puts[0].modelProfiles[0].model, "from-ui-model");
+      assert.match(puts[0].activeModelId, /^settings:/);
+      assert.ok(!("model" in puts[0]), "the legacy single-model section is not sent");
 
       await page.getByRole("button", { name: "Close" }).click();
       assert.equal(await page.getByText(HISTORY_MARKER).count(), 1, "the transcript survived the dialog");
