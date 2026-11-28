@@ -33,7 +33,6 @@
   },
   "gps": {
     "runtimeModules": [
-      "@gps/transport-openclaw",
       "@gps/transport-dsh"
     ]
   },

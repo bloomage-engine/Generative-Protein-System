@@ -239,7 +239,7 @@ export function viewOf(
     thread: { ...(settings.thread ?? {}) },
     // An endpoint's key is referenced by PATH — show the endpoints as-is.
     hpc: { endpoints: [...(settings.hpc?.endpoints ?? [])] },
-    runtime: env.TRANSPORT_RUNTIME ?? "openclaw",
+    runtime: env.TRANSPORT_RUNTIME ?? "dsh",
     settingsPath,
   };
 }

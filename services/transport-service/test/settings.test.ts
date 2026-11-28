@@ -124,6 +124,11 @@ test("parseSettingsPatch validates and normalizes", () => {
   });
 });
 
+test("viewOf reports dsh when no runtime override is set", () => {
+  const view = viewOf({ model: {}, plugins: {}, agent: {} }, "/tmp/s.json", {});
+  assert.equal(view.runtime, "dsh");
+});
+
 test("viewOf reports the subagents section (empty when unset)", () => {
   const view = viewOf({ model: {}, plugins: {}, agent: {} }, "/tmp/s.json", {});
   assert.deepEqual(view.subagents, {});
