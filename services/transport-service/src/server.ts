@@ -23,12 +23,13 @@ import type {
   FileContent,
   FileStat,
   Principal,
-  RuntimeDefaultModel,
+  RuntimeModelAdmin,
   SessionState,
   TransportCommand,
 } from "@gps/transport";
 import {
   DEFAULT_MAX_UPLOAD_BYTES,
+  RuntimeModelError,
   WorkspacePathError,
   attachmentsFromMentions,
   parseWorkspaceMentions,
@@ -54,7 +55,6 @@ import {
   UnsupportedStructureFormatError,
 } from "./interactions.js";
 import {
-  launchFingerprint,
   loadSettings,
   mergeSettings,
   parseSettingsPatch,
@@ -62,7 +62,7 @@ import {
   saveSettings,
   viewOf,
 } from "./settings.js";
-import { buildModelCatalog } from "./model-catalog.js";
+import { registerModelRoutes } from "./model-routes.js";
 import { parseSkillInstall, parseSkillRemove, sendSkillError } from "./skills.js";
 import { computeMeasurements, MeasurementError } from "./measurements.js";
 import { STRUCTURE_MAX_BYTES } from "./structure.js";
@@ -136,21 +136,10 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
   });
   const defaultProjectId = backend.recordDefaults?.projectId ?? DEFAULT_RECORD_DEFAULTS.projectId;
   const settingsPath = backend.settingsPath ?? resolveSettingsPath(process.env);
-  /**
-   * The active runtime's own effective model. A probe failure is a DIAGNOSTIC,
-   * not a settings failure: the rest of the dialog still loads, and the Model
-   * tab explains why no runtime row is shown.
-   */
-  const runtimeModel = async (): Promise<RuntimeDefaultModel | undefined> => {
-    if (backend.defaultModel === undefined) return undefined;
-    try {
-      return await backend.defaultModel();
-    } catch (err) {
-      return {
-        diagnostics: [
-          `the runtime model probe failed: ${err instanceof Error ? err.message : String(err)}`,
-        ],
-      };
+  /** Drop every cached environment; the next acquisition rebuilds its binding. */
+  const releaseAllEnvironments = async (principal: Principal): Promise<void> => {
+    for (const project of await directory.listProjects({ includeArchived: true })) {
+      await backend.environments.release?.(principal, project.id);
     }
   };
   /** Which Project each request is serving — and its adapter + Project Workspace. */
@@ -184,7 +173,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
 
   // -- Deployment settings ---------------------------------------------------
   app.get("/api/settings", async () =>
-    viewOf(await loadSettings(settingsPath), settingsPath, process.env, await runtimeModel()),
+    viewOf(await loadSettings(settingsPath), settingsPath, process.env),
   );
 
   app.put("/api/settings", async (request, reply) => {
@@ -199,44 +188,31 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     }
     const parsed = parseSettingsPatch(request.body);
     if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
-    const current = await loadSettings(settingsPath);
-    const next = mergeSettings(current, parsed.patch);
-    // Validate against THIS deployment's selectable sources. A runtime-owned id
-    // (`dsh:*`) is accepted without probing: the runtime resolves it at launch.
-    if (next.activeModelId !== undefined) {
-      const known =
-        next.activeModelId.startsWith("dsh:") ||
-        buildModelCatalog(next, process.env).models.some(
-          (profile) => profile.id === next.activeModelId,
-        );
-      if (!known) {
-        return reply.code(400).send({ error: `activeModelId "${next.activeModelId}" does not name an available model` });
-      }
-    }
-    // Compare the launch effect, not the whole catalog: adding an unselected
-    // profile or editing a UI-only setting must not restart every dsh child.
-    const modelChanged =
-      launchFingerprint(current, process.env) !== launchFingerprint(next, process.env);
-    if (modelChanged && activeRuns.size > 0) {
-      return reply.code(409).send({
-        error:
-          "a model change cannot be applied while a run is active; wait for it to finish or stop it first",
-      });
-    }
+    const next = mergeSettings(await loadSettings(settingsPath), parsed.patch);
     await saveSettings(settingsPath, next);
-    if (modelChanged) {
-      // The dsh child's provider/model is fixed at initialize. Evict every
-      // cached environment so the next request builds a child with the new
-      // selection; dispose() also closes the old child.
-      try {
-        for (const project of await directory.listProjects({ includeArchived: true })) {
-          await backend.environments.release?.(principal, project.id);
-        }
-      } catch (err) {
-        console.error("[transport-service] releasing environments after a model change failed", err);
-      }
-    }
-    return viewOf(next, settingsPath, process.env, await runtimeModel());
+    return viewOf(next, settingsPath, process.env);
+  });
+
+  // -- Runtime model configuration (Settings → Model) ------------------------
+  // The runtime owns its providers, credentials, and default model. The service
+  // only maps the optional admin surface and applies the lifecycle rules.
+  const unavailable = (): never => {
+    throw new RuntimeModelError("the active runtime does not expose model configuration");
+  };
+  const fallbackModels: RuntimeModelAdmin = {
+    config: async () => ({
+      providers: [],
+      diagnostics: ["the active runtime does not expose model configuration"],
+    }),
+    saveProvider: async () => unavailable(),
+    removeProvider: async () => unavailable(),
+    selectModel: async () => unavailable(),
+    discoverModels: async () => unavailable(),
+  };
+  registerModelRoutes(app, {
+    models: backend.models ?? fallbackModels,
+    activeRuns,
+    releaseAll: releaseAllEnvironments,
   });
 
   // -- Deployment MCP servers (docs/adr/0026) --------------------------------

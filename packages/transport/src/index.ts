@@ -51,9 +51,15 @@ export type {
 export type {
   RuntimeBinding,
   RuntimeCapabilities,
-  RuntimeDefaultModel,
   RuntimeFactory,
+  RuntimeModelAdmin,
+  RuntimeModelConfig,
+  RuntimeModelDiscoveryRequest,
+  RuntimeModelOption,
+  RuntimeModelProvider,
+  RuntimeModelSelection,
   RuntimePlugin,
+  RuntimeProviderDraft,
 } from "./seams.js";
 export { DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_QUOTA_BYTES } from "./seams.js";
 export {
@@ -63,7 +69,7 @@ export {
   WorkspacePathError,
   WorkspaceUnavailableError,
 } from "./seams.js";
-export { RuntimeBindingError } from "./seams.js";
+export { RuntimeBindingError, RuntimeModelError } from "./seams.js";
 export type {
   HpcEndpointSettings,
   HpcSettings,
@@ -73,12 +79,6 @@ export type {
   McpServerSettings,
   McpServerView,
   McpSettings,
-  ModelProfile,
-  ModelProfilePatch,
-  ModelProfileView,
-  ModelSource,
-  ModelSettings,
-  ModelSettingsPatch,
   RuntimeSettings,
   RuntimeSettingsView,
   RuntimeSettingsPatch,

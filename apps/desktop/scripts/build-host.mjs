@@ -18,6 +18,12 @@ const external = [
   "@deepseek-ai/dsh",
   "@deepseek-ai/dsh-llm",
   "@deepseek-ai/dsh-session",
+  // The model editor uses dsh's own provider catalog and file-lock writer;
+  // resolve the pinned packages from app.asar/node_modules instead of baking a
+  // multi-megabyte catalog into the host bundle.
+  "@deepseek-ai/dsh-atomic-write",
+  "@earendil-works/pi-ai",
+  "@earendil-works/pi-ai/*",
   "dotenv",
 ];
 

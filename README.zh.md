@@ -14,10 +14,8 @@ Generative Protein System 是面向蛋白质设计的智能体科研工作台，
 
 - Node.js 22.12+
 - npm 和 Git
-- 已安装 `dsh`，并可在 PATH 中找到
 
-模型 provider、model、endpoint 和凭据在应用启动后通过工作台的
-**Settings → Model** 配置。
+所有模型配置都在应用启动后的 **Settings → Model** 中完成。
 
 ### Web 端
 
@@ -34,16 +32,12 @@ npm run build -w @gps/web
 
 ```dotenv
 PROJECT_ROOT=/absolute/path/to/projects
-# 可选：一个部署默认模型
-MODEL_PROVIDER=deepseek-official
-MODEL_NAME=deepseek-v4-flash
-MODEL_API_KEY=sk-...
 ```
 
-`Settings → Model` 会列出 dsh 当前实际使用的模型（直接读取 dsh 自己的配置，
-无需重复设置）、可选的 `.env` 模型，以及工作台中新增的模型，用户可以从中
-选择一个。切换后的模型会在下一次对话自动生效；如果当前有任务在运行，请等待
-任务结束后再切换。
+所有模型配置都在 **Settings → Model**：添加供应商（DeepSeek、内置供应商，
+或自定义 OpenAI 兼容端点）、填写 API Key，再从该供应商的模型中选择一个。
+这会直接写入 dsh 自己的模型配置，因此 dsh 和工作台始终一致。切换后的模型
+会在下一次对话自动生效；如果当前有任务在运行，请等待任务结束后再切换。
 
 在两个终端分别启动 service 和 Web：
 
@@ -52,8 +46,8 @@ npm start -w @gps/transport-service
 npm start -w @gps/web
 ```
 
-打开 <http://127.0.0.1:3000>。如果 dsh 尚未配置模型，进入
-**Settings → Model** 新增或选择一个模型。
+打开 <http://127.0.0.1:3000>。如果还没有配置模型供应商，进入
+**Settings → Model** 添加一个。
 
 自然语言结构分析还需要部署
 [MolQL 工具插件](./packages/plugins/molql-tool-dsh/README.md)。外部科学服务和
@@ -61,8 +55,7 @@ npm start -w @gps/web
 
 ### 客户端
 
-客户端需要能在 PATH 中找到 `dsh`，并安装 Git 以使用 worktree。客户端会自行
-启动本地 service 和 Web 服务。
+客户端需要安装 Git 以使用 worktree。客户端会自行启动本地 service 和 Web 服务。
 
 在目标操作系统构建安装包：
 
@@ -73,7 +66,7 @@ npm run pack -w @gps/desktop
 
 安装包生成在 `apps/desktop/release`（Windows NSIS、macOS DMG、Linux
 AppImage 或 DEB）。安装后直接打开即可，不需要再执行终端命令。首次使用时，
-如果尚未配置模型，在 **Settings → Model** 中新增或选择。
+如果还没有配置模型供应商，在 **Settings → Model** 中添加一个。
 
 ## 主要功能
 

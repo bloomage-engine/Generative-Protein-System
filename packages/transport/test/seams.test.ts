@@ -4,8 +4,6 @@ import * as seams from "../src/seams.js";
 import * as root from "../src/index.js";
 import type { SubagentRun } from "../src/seams.js";
 import type {
-  ModelSettings,
-  ModelSettingsPatch,
   RuntimeSettings,
   RuntimeSettingsPatch,
   RuntimeSettingsView,
@@ -26,6 +24,7 @@ const CONTRACT_VALUES = [
   "WorkspaceUnavailableError",
   "FileTooLargeError",
   "RuntimeBindingError",
+  "RuntimeModelError",
 ] as const;
 
 const NON_CONTRACT_NAMES = [
@@ -76,13 +75,9 @@ test("the package root still carries kit and defaults on top of the contract", (
  * importable from `../src/settings.js` and usable to build a real value.
  */
 test("the settings contract types are importable and usable", () => {
-  const model: ModelSettings = { provider: "ollama-local", model: "qwen3.8:latest", apiKey: "k" };
-  const modelPatch: ModelSettingsPatch = { provider: "ollama-local", apiKey: null };
-  const settings: RuntimeSettings = { model, plugins: {}, agent: {} };
-  const patch: RuntimeSettingsPatch = { model: modelPatch, plugins: { a: 1 } };
+  const settings: RuntimeSettings = { plugins: {}, agent: {} };
+  const patch: RuntimeSettingsPatch = { plugins: { a: 1 } };
   const view: RuntimeSettingsView = {
-    model: { provider: model.provider, apiKeyConfigured: true },
-    models: [],
     plugins: {},
     agent: {},
     subagents: {},
@@ -91,9 +86,8 @@ test("the settings contract types are importable and usable", () => {
     runtime: "dsh",
     settingsPath: "/tmp/settings.json",
   };
-  assert.equal(settings.model.provider, "ollama-local");
-  assert.equal(patch.model?.apiKey ?? null, null);
-  assert.equal(view.model.apiKeyConfigured, true);
+  assert.deepEqual(settings.plugins, {});
+  assert.equal(patch.plugins?.a, 1);
   assert.equal(view.settingsPath, "/tmp/settings.json");
 });
 

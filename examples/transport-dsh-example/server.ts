@@ -19,7 +19,7 @@ import "dotenv/config";
  *   GET  /api/transport/watch  standing watch (baseline snapshots; dsh sessions
  *                              have a single writer, so nothing settles remotely)
  */
-import { DshRuntimeAdapter } from "@gps/transport-dsh";
+import { DshRuntimeAdapter, dshLocalBinding, runtimePlugins } from "@gps/transport-dsh";
 import { createTransportService } from "@gps/transport-service";
 
 /**
@@ -36,7 +36,14 @@ promote(process.env.HARNESS_PROVIDER, "DSH_PROVIDER");
 promote(process.env.HARNESS_MODEL, "DSH_MODEL");
 
 const adapter = new DshRuntimeAdapter();
-const app = await createTransportService({ adapters: [adapter] });
+// The example's launch-only model knobs are promoted above; hand the adapter
+// its own binding because the service's production path deliberately ignores
+// ambient DSH_PROVIDER/DSH_MODEL (model config belongs to dsh's settings file).
+const app = await createTransportService({
+  adapters: [adapter],
+  plugins: runtimePlugins,
+  binding: dshLocalBinding(process.env),
+});
 
 const port = Number(process.env.PORT ?? 3300);
 await app.listen({ port, host: "127.0.0.1" });

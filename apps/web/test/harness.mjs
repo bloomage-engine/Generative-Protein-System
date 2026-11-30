@@ -316,6 +316,17 @@ export async function mockWorkbenchSurfaces(page, opts = {}) {
     if (path.startsWith("/binding")) return json('{"bound":false}');
     return json('{"endpoints":[]}');
   });
+  // The Model tab is the dialog's default tab, so every test that opens
+  // Settings asks for the runtime model catalog even when it only cares about
+  // another tab. An empty, diagnostic-free answer keeps that request off the
+  // real service; a test that needs providers overrides this route later.
+  await page.route(/\/api\/models(\/.*)?$/, (route) =>
+    route.fulfill({
+      status: 200,
+      headers: { "content-type": "application/json" },
+      body: '{"providers":[],"diagnostics":[]}',
+    }),
+  );
   return { transportPosts };
 }
 

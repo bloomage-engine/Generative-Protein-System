@@ -47,11 +47,11 @@ test("a hand-edited settings file with a bad endpoint loses the list, not the fi
     const path = join(dir, "settings.json");
     await writeFile(
       path,
-      JSON.stringify({ model: { provider: "ollama-local" }, plugins: {}, agent: {}, hpc: { endpoints: [{ id: "x", name: "X", kind: "slurm", host: "h", bogus: 1 }, { id: "BAD ID" }] } }),
+      JSON.stringify({ plugins: { keep: true }, agent: {}, hpc: { endpoints: [{ id: "x", name: "X", kind: "slurm", host: "h", bogus: 1 }, { id: "BAD ID" }] } }),
       "utf8",
     );
     const settings = await loadSettings(path);
-    assert.equal(settings.model.provider, "ollama-local"); // the rest of the file survives
+    assert.deepEqual(settings.plugins, { keep: true }); // the rest of the file survives
     assert.deepEqual(settings.hpc?.endpoints, []);
   } finally {
     await rm(dir, { recursive: true, force: true });

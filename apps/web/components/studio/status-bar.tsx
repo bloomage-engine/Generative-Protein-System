@@ -6,7 +6,6 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   DEFAULT_PROJECTS_API,
-  fetchSettings,
   formatTokens,
   promptTokens,
   runTotal,
@@ -14,8 +13,9 @@ import {
   useWorkspaceAvailability,
 } from "@gps/transport-client";
 import { useStudioStore } from "@/store/studio-store";
-import { SETTINGS_API, SettingsDialog } from "./settings-dialog";
+import { SettingsDialog } from "./settings-dialog";
 import { desktopBridge } from "@/lib/desktop-bridge";
+import { DEFAULT_MODELS_API, fetchModelConfig } from "@/lib/models-api";
 
 const PROJECTS_API = process.env.NEXT_PUBLIC_PROJECTS_URL ?? DEFAULT_PROJECTS_API;
 
@@ -92,10 +92,14 @@ function RuntimeChip() {
     // the settings route just to render a chip that returns null anyway.
     if (!present) return;
     let active = true;
-    void fetchSettings(SETTINGS_API)
-      .then((view) => {
+    void fetchModelConfig(DEFAULT_MODELS_API)
+      .then((config) => {
         if (!active) return;
-        setRoute(`${view.model.provider ?? "not set"} / ${view.model.model ?? "not set"}`);
+        setRoute(
+          config.active === undefined
+            ? "not set"
+            : `${config.active.provider} / ${config.active.model}`,
+        );
       })
       .catch(() => {});
     return () => {

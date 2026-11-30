@@ -44,9 +44,15 @@ export type {
 export type {
   RuntimeBinding,
   RuntimeCapabilities,
-  RuntimeDefaultModel,
   RuntimeFactory,
+  RuntimeModelAdmin,
+  RuntimeModelConfig,
+  RuntimeModelDiscoveryRequest,
+  RuntimeModelOption,
+  RuntimeModelProvider,
+  RuntimeModelSelection,
   RuntimePlugin,
+  RuntimeProviderDraft,
 } from "./runtime.js";
 
 export { DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_QUOTA_BYTES } from "./workspace.js";
@@ -57,7 +63,7 @@ export {
   WorkspacePathError,
   WorkspaceUnavailableError,
 } from "./workspace.js";
-export { RuntimeBindingError } from "./runtime.js";
+export { RuntimeBindingError, RuntimeModelError } from "./runtime.js";
 export type {
   HpcEndpointSettings,
   HpcSettings,
@@ -67,12 +73,6 @@ export type {
   McpServerSettings,
   McpServerView,
   McpSettings,
-  ModelProfile,
-  ModelProfilePatch,
-  ModelProfileView,
-  ModelSource,
-  ModelSettings,
-  ModelSettingsPatch,
   RuntimeSettings,
   RuntimeSettingsView,
   RuntimeSettingsPatch,

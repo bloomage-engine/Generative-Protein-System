@@ -34,17 +34,13 @@ Create `services/transport-service/.env` from the
 
 ```dotenv
 PROJECT_ROOT=/absolute/path/to/projects
-# Optional: one deployment model
-MODEL_PROVIDER=deepseek-official
-MODEL_NAME=deepseek-v4-flash
-MODEL_API_KEY=sk-...
 ```
 
-`Settings → Model` lists the model dsh currently resolves on its own (read
-from dsh's own configuration, so no duplicate setup is needed), the optional
-`.env` model, and models added in the workbench, and lets the user select one.
-A selected model applies to the next turn automatically; wait for active runs
-to finish before switching.
+All model configuration lives in **Settings → Model**: add a provider
+(DeepSeek, a built-in provider, or a custom OpenAI-compatible endpoint), enter
+its API key, then pick one of that provider's models. This writes dsh's own
+model configuration, so dsh and the workbench always agree. A model change
+applies to the next turn; wait for active runs to finish before switching.
 
 Start the service and web app in separate terminals:
 
@@ -53,8 +49,8 @@ npm start -w @gps/transport-service
 npm start -w @gps/web
 ```
 
-Open <http://127.0.0.1:3000>. If dsh has no model configured yet, open
-**Settings → Model** and add or select one.
+Open <http://127.0.0.1:3000>. If no model provider is configured yet, open
+**Settings → Model** and add one.
 
 Natural-language structure analysis also requires the
 [MolQL tool plugin](./packages/plugins/molql-tool-dsh/README.md). External
@@ -63,8 +59,8 @@ MCP and HPC settings.
 
 ### Desktop client
 
-The desktop client requires `dsh` on PATH and Git for worktrees. It starts its
-own local service and web server.
+The desktop client requires Git for worktrees. It starts its own local service
+and web server.
 
 Build the installer on the target operating system:
 
@@ -75,8 +71,8 @@ npm run pack -w @gps/desktop
 
 The installer is written to `apps/desktop/release` (Windows NSIS, macOS DMG,
 Linux AppImage or DEB). Install and open it; no further terminal command is
-needed. On first use, add or select a model in **Settings → Model** if none is
-set.
+needed. On first use, add a provider in **Settings → Model** if none is
+configured.
 
 ## Features
 

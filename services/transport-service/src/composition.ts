@@ -30,7 +30,7 @@ import {
   type QuotaPolicy,
   type RecordStoreLike,
   type RuntimeCapabilities,
-  type RuntimeDefaultModel,
+  type RuntimeModelAdmin,
   type RuntimePlugin,
   type Workspace,
   type WorkspaceLimits,
@@ -63,10 +63,10 @@ export interface Backend {
   /** Declared traits of the selected runtime (drives `/approve`, UI hints). */
   capabilities?: RuntimeCapabilities;
   /**
-   * The active runtime's own effective model (a read-only Settings source).
-   * Absent when the runtime has no opinion; the catalog then omits the row.
+   * The active runtime's OWN model-configuration surface (Settings → Model).
+   * Absent when the runtime has no editable model config.
    */
-  defaultModel?: () => Promise<RuntimeDefaultModel>;
+  models?: RuntimeModelAdmin;
   /** The deployment settings file the `/api/settings` routes read and write. */
   settingsPath?: string;
   /**
@@ -332,9 +332,7 @@ async function localBackend(
       quotaBytes: positiveInt(env.WORKSPACE_QUOTA_BYTES) ?? DEFAULT_QUOTA_BYTES,
     },
     capabilities: plugin.factory.capabilities,
-    ...(plugin.defaultModel === undefined
-      ? {}
-      : { defaultModel: () => plugin.defaultModel!(env) }),
+    ...(plugin.models === undefined ? {} : { models: plugin.models(env) }),
     settingsPath,
   };
 }

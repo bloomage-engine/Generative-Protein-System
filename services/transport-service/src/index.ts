@@ -19,6 +19,7 @@ import {
   LocalEnvironmentProvider,
   LocalPrincipalResolver,
   type RuntimeAdapter,
+  type RuntimeBinding,
   type RuntimePlugin,
 } from "@gps/transport";
 import {
@@ -59,6 +60,12 @@ export interface TransportServiceOptions {
    * default is dsh-only).
    */
   plugins?: readonly RuntimePlugin[];
+  /**
+   * Explicit launch binding for the injected adapters. The compat path
+   * normally derives it from the deployment settings; an example with
+   * launch-only env knobs (the dsh example's HARNESS_*) passes its own.
+   */
+  binding?: RuntimeBinding;
   recordStore?: RecordStore;
   cors?: CorsConfig;
 }
@@ -97,7 +104,9 @@ async function backendFromAdapters(options: TransportServiceOptions): Promise<Ba
     const plugin = plugins.find((p) => p.runtime === adapter.runtime);
     // No plugin for this runtime: an empty binding is still valid for test
     // doubles, whose init() ignores it.
-    const binding = plugin ? plugin.localBinding(runtimeEnv) : { runtime: adapter.runtime, config: {} };
+    const binding =
+      options.binding ??
+      (plugin ? plugin.localBinding(runtimeEnv) : { runtime: adapter.runtime, config: {} });
     try {
       // As in `localBackend`: the generic env stays the original launch env; a
       // runtime's credential travels in its binding, not this shared object.

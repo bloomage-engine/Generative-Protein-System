@@ -44,24 +44,103 @@ export interface RuntimePlugin {
    */
   localBinding(env: Readonly<Record<string, string | undefined>>): RuntimeBinding;
   /**
-   * Read the model this runtime resolves when the deployment selects none.
-   * Implementation-specific: dsh reads its own settings/profile composition.
-   * A runtime without an opinion omits this surface.
+   * The runtime's OWN model-configuration editor surface. Implementation-
+   * specific: dsh reads/writes `settings.yaml` + `.credentials.yaml` and its
+   * provider catalog. A runtime whose models are not editable omits this.
    */
-  defaultModel?(env: Readonly<Record<string, string | undefined>>): Promise<RuntimeDefaultModel>;
+  models?(env: Readonly<Record<string, string | undefined>>): RuntimeModelAdmin;
+}
+
+/** A user-correctable model-configuration refusal (the HTTP route maps it to 400). */
+export class RuntimeModelError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RuntimeModelError";
+  }
+}
+
+/** One selectable model inside a provider. */
+export interface RuntimeModelOption {
+  id: string;
+  name: string;
 }
 
 /**
- * The model a runtime will use when the deployment selects none. Read-only:
- * the runtime owns its own default configuration, so the service asks rather
- * than guessing (a hardcoded provider would silently override the user's dsh
- * configuration).
+ * One provider row in the runtime's model configuration. `configured` means a
+ * profile exists (or, for the runtime's first-party provider, its credential
+ * is stored); `models` is the effective catalog either way, so the editor can
+ * show what selecting the provider would offer.
  */
-export interface RuntimeDefaultModel {
+export interface RuntimeModelProvider {
+  /** Provider route key (dsh: `llm-pi-ai.providers.<id>` or `deepseek-official`). */
+  id: string;
+  name: string;
+  /** `official` = the runtime's first-party route; `catalog` = a shipped provider; `custom` = hand-declared. */
+  kind: "official" | "catalog" | "custom";
+  configured: boolean;
+  apiKeyConfigured: boolean;
+  /** How the route authenticates: a stored key, provider-native auth, or nothing yet. */
+  auth?: "key" | "native" | "missing";
+  baseURL?: string;
+  /** Wire protocol (a hand-declared route carries one; a catalog route does not). */
+  api?: string;
+  models: RuntimeModelOption[];
+}
+
+/** The whole model-configuration projection the Settings editor renders. */
+export interface RuntimeModelConfig {
+  providers: RuntimeModelProvider[];
+  /** The effective default model (`agent-default-model`, else the composed default). */
+  active?: {
+    provider: string;
+    model: string;
+  };
+  /** Wire protocols a hand-declared provider may name (runtime-owned list). */
+  protocols?: string[];
+  /** Why a runtime/configuration read failed (rendered, never thrown away). */
+  diagnostics: string[];
+}
+
+/** A provider create/update body. Omitted = keep; `null` clears the field. */
+export interface RuntimeProviderDraft {
+  /** Route key; a new custom provider chooses it once and keeps it. */
+  provider: string;
+  displayName?: string;
+  /** Write-only; `null` removes the managed credential. */
+  apiKey?: string | null;
+  /** Endpoint override. `null` clears it (a catalog provider falls back to its shipped URL). */
+  baseURL?: string | null;
+  /** Wire protocol (custom providers; defaults to `openai-completions`). */
+  api?: string;
+  /** Models for a custom route. `null` restores a catalog provider's shipped list. */
+  models?: string[] | null;
+}
+
+/** The default-model selection. */
+export interface RuntimeModelSelection {
+  provider: string;
+  model: string;
+}
+
+/** Endpoint facts for a draft-model discovery (before a route exists). */
+export interface RuntimeModelDiscoveryRequest {
   provider?: string;
-  model?: string;
-  /** Human-readable reasons no default could be resolved (rendered in Settings). */
-  diagnostics?: string[];
+  baseURL?: string;
+  api?: string;
+  apiKey?: string;
+}
+
+/**
+ * The runtime-owned model configuration surface (dsh: its settings file, its
+ * credential store, and its shipped provider catalog). Every mutation returns
+ * the refreshed projection, so the editor never guesses at server state.
+ */
+export interface RuntimeModelAdmin {
+  config(): Promise<RuntimeModelConfig>;
+  saveProvider(draft: RuntimeProviderDraft): Promise<RuntimeModelConfig>;
+  removeProvider(provider: string): Promise<RuntimeModelConfig>;
+  selectModel(selection: RuntimeModelSelection): Promise<RuntimeModelConfig>;
+  discoverModels(request: RuntimeModelDiscoveryRequest): Promise<RuntimeModelOption[]>;
 }
 
 /**

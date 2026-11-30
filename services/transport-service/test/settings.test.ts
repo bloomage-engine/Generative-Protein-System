@@ -47,95 +47,70 @@ test("saveSettings writes a 0600 file that loadSettings round-trips", async () =
   const dir = await tempDir();
   try {
     const path = join(dir, "nested", "settings.json");
-    await saveSettings(path, { model: { provider: "ollama-local", apiKey: "secret" }, plugins: {}, agent: {} });
+    await saveSettings(path, {
+      plugins: { inventory: { enabled: true } },
+      agent: {},
+    });
     assert.equal((await stat(path)).mode & 0o777, 0o600);
     const loaded = await loadSettings(path);
-    assert.equal(loaded.model.provider, "ollama-local");
-    assert.equal(loaded.model.apiKey, "secret");
-    assert.match(await readFile(path, "utf8"), /secret/);
+    assert.deepEqual(loaded.plugins, { inventory: { enabled: true } });
+    assert.match(await readFile(path, "utf8"), /inventory/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test("mergeSettings applies the absent/null/string apiKey rule", () => {
-  const base = { model: { provider: "p", apiKey: "old" }, plugins: {}, agent: {} };
-  assert.equal(mergeSettings(base, { model: { model: "m" } }).model.apiKey, "old");
-  assert.equal(mergeSettings(base, { model: { apiKey: null } }).model.apiKey, undefined);
-  assert.equal(mergeSettings(base, { model: { apiKey: "" } }).model.apiKey, "");
-  assert.equal(mergeSettings(base, { model: { apiKey: "new" } }).model.apiKey, "new");
-  assert.equal(mergeSettings(base, { model: { provider: "q" } }).model.provider, "q");
-});
-
-test("mergeSettings treats an empty provider/model/endpoint as a clear", () => {
-  const base = {
-    model: { provider: "p", model: "m", endpoint: "http://x/v1", apiKey: "old" },
-    plugins: {},
-    agent: {},
-  };
-  const cleared = mergeSettings(base, { model: { provider: "", model: "", endpoint: "" } });
-  assert.equal(cleared.model.provider, undefined);
-  assert.equal(cleared.model.model, undefined);
-  assert.equal(cleared.model.endpoint, undefined);
-  assert.equal(cleared.model.apiKey, "old", "clearing the route leaves the key alone");
-});
-
-test("viewOf redacts the key and reports the configured flag", () => {
-  const view = viewOf(
-    { model: { provider: "p", apiKey: "secret" }, plugins: {}, agent: {} },
-    "/tmp/settings.json",
-    { TRANSPORT_RUNTIME: "dsh" },
-  );
-  assert.equal(view.model.apiKeyConfigured, true);
+test("viewOf reports the runtime and the settings path", () => {
+  const view = viewOf({ plugins: {}, agent: {} }, "/tmp/settings.json", {
+    TRANSPORT_RUNTIME: "dsh",
+  });
   assert.equal(view.runtime, "dsh");
   assert.equal(view.settingsPath, "/tmp/settings.json");
-  assert.deepEqual(view.model, { provider: "p", apiKeyConfigured: true });
-});
-
-test("applySettingsToEnv layers settings over env without mutating the input", () => {
-  const env = { DSH_PROVIDER: "ambient", DSH_MODEL: "ambient-model", KEEP: "1" };
-  const next = applySettingsToEnv(env, {
-    model: { provider: "from-file", model: "m1", endpoint: "http://x/v1", apiKey: "k" },
-    plugins: {},
-    agent: {},
-  });
-  assert.equal(next.DSH_PROVIDER, "from-file");
-  assert.equal(next.DSH_MODEL, "m1");
-  assert.equal(next.GPS_MODEL_ENDPOINT, "http://x/v1");
-  assert.equal(next.GPS_MODEL_API_KEY, "k");
-  assert.equal(next.KEEP, "1");
-  assert.equal(env.DSH_PROVIDER, "ambient", "the input env is not mutated");
-  assert.equal(applySettingsToEnv(env, emptySettings()).DSH_PROVIDER, "ambient");
-});
-
-test("parseSettingsPatch validates and normalizes", () => {
-  assert.equal(errorOf(parseSettingsPatch("nope")), "settings body must be a JSON object");
-  assert.equal(errorOf(parseSettingsPatch({ model: 3 })), "model must be an object");
-  assert.equal(errorOf(parseSettingsPatch({ model: { provider: 3 } })), "model.provider must be a string");
-  assert.equal(
-    errorOf(parseSettingsPatch({ model: { endpoint: "ftp://x" } })),
-    "model.endpoint must be an http(s) URL",
-  );
-  assert.equal(errorOf(parseSettingsPatch({ model: { apiKey: 3 } })), "model.apiKey must be a string or null");
-  assert.equal(errorOf(parseSettingsPatch({ plugins: [] })), "plugins must be an object");
-  assert.equal(errorOf(parseSettingsPatch({ agent: "x" })), "agent must be an object");
-  assert.deepEqual(parseSettingsPatch({ model: { provider: "" }, plugins: { a: 1 } }), {
-    patch: { model: { provider: "" }, plugins: { a: 1 } },
-  });
-});
-
-test("viewOf reports dsh when no runtime override is set", () => {
-  const view = viewOf({ model: {}, plugins: {}, agent: {} }, "/tmp/s.json", {});
-  assert.equal(view.runtime, "dsh");
-});
-
-test("viewOf reports the subagents section (empty when unset)", () => {
-  const view = viewOf({ model: {}, plugins: {}, agent: {} }, "/tmp/s.json", {});
   assert.deepEqual(view.subagents, {});
 });
 
+test("applySettingsToEnv strips every project-era model override", () => {
+  const env = {
+    DSH_PROVIDER: "ambient",
+    DSH_MODEL: "ambient-model",
+    GPS_MODEL_ENDPOINT: "http://old/v1",
+    GPS_MODEL_API_KEY: "old-key",
+    GPS_REQUIRE_MODEL: "1",
+    KEEP: "1",
+  };
+  const next = applySettingsToEnv(env, emptySettings());
+  assert.equal(next.DSH_PROVIDER, undefined);
+  assert.equal(next.DSH_MODEL, undefined);
+  assert.equal(next.GPS_MODEL_ENDPOINT, undefined);
+  assert.equal(next.GPS_MODEL_API_KEY, undefined);
+  assert.equal(next.GPS_REQUIRE_MODEL, undefined);
+  assert.equal(next.KEEP, "1");
+  assert.equal(env.DSH_PROVIDER, "ambient", "the input env is not mutated");
+});
+
+test("parseSettingsPatch validates and rejects the retired model keys", () => {
+  assert.equal(errorOf(parseSettingsPatch("nope")), "settings body must be a JSON object");
+  assert.equal(
+    errorOf(parseSettingsPatch({ model: { provider: "p" } })),
+    '"model" is no longer a deployment setting; configure models through /api/models',
+  );
+  assert.equal(
+    errorOf(parseSettingsPatch({ modelProfiles: [] })),
+    '"modelProfiles" is no longer a deployment setting; configure models through /api/models',
+  );
+  assert.equal(
+    errorOf(parseSettingsPatch({ activeModelId: "x" })),
+    '"activeModelId" is no longer a deployment setting; configure models through /api/models',
+  );
+  assert.equal(errorOf(parseSettingsPatch({ plugins: [] })), "plugins must be an object");
+  assert.equal(errorOf(parseSettingsPatch({ agent: "x" })), "agent must be an object");
+  assert.deepEqual(parseSettingsPatch({ plugins: { a: 1 } }), {
+    patch: { plugins: { a: 1 } },
+  });
+});
+
 test("mergeSettings sets and clears subagents.visibleWindowHours", () => {
-  const base = { model: {}, plugins: {}, agent: {} };
+  const base = { plugins: {}, agent: {} };
   const withHour = mergeSettings(base, { subagents: { visibleWindowHours: 48 } });
   assert.equal(withHour.subagents?.visibleWindowHours, 48);
   const cleared = mergeSettings(withHour, { subagents: { visibleWindowHours: null } });
@@ -184,7 +159,6 @@ test("loadSettings drops invalid MCP rows and keeps valid ones", async () => {
     await writeFile(
       path,
       JSON.stringify({
-        model: {},
         plugins: {},
         agent: {},
         mcp: {
@@ -207,7 +181,6 @@ test("applySettingsToEnv carries the enabled MCP catalog in the secret env", () 
   const next = applySettingsToEnv(
     { GPS_MCP_SECRET_CONFIG: "stale" },
     {
-      model: {},
       plugins: {},
       agent: {},
       mcp: {
@@ -247,6 +220,6 @@ test("mergeSettings preserves the MCP catalog untouched", () => {
     ],
   };
   const base = { ...emptySettings(), mcp };
-  const merged = mergeSettings(base, { model: { model: "m" } });
+  const merged = mergeSettings(base, { plugins: { a: 1 } });
   assert.deepEqual(merged.mcp, mcp);
 });

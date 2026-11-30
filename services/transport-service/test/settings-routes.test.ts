@@ -58,43 +58,22 @@ async function withServer(
 
 const json = { "content-type": "application/json" };
 
-test("PUT /api/settings merges and GET redacts the key", async () => {
+test("PUT /api/settings merges deployment settings and GET returns them", async () => {
   const dir = await mkdtemp(join(tmpdir(), "gps-settings-routes-"));
   try {
     await withServer(join(dir, "settings.json"), async (base) => {
       const put = await fetch(`${base}/api/settings`, {
         method: "PUT",
         headers: json,
-        body: JSON.stringify({
-          model: { provider: "ollama-local", model: "qwen3.8:latest", endpoint: "http://h/v1", apiKey: "k" },
-        }),
+        body: JSON.stringify({ subagents: { visibleWindowHours: 48 } }),
       });
       assert.equal(put.status, 200);
-      const view = (await put.json()) as { model: Record<string, unknown> };
-      assert.equal(view.model.provider, "ollama-local");
-      assert.equal(view.model.apiKeyConfigured, true);
-      assert.ok(!("apiKey" in view.model));
+      const view = (await put.json()) as { subagents: { visibleWindowHours?: number } };
+      assert.equal(view.subagents.visibleWindowHours, 48);
 
       const get = await fetch(`${base}/api/settings`);
-      const fetched = (await get.json()) as { model: Record<string, unknown> };
-      assert.equal(fetched.model.endpoint, "http://h/v1");
-      assert.ok(!("apiKey" in fetched.model));
-
-      await fetch(`${base}/api/settings`, {
-        method: "PUT",
-        headers: json,
-        body: JSON.stringify({ model: { provider: "other" } }),
-      });
-      const kept = (await (await fetch(`${base}/api/settings`)).json()) as { model: { apiKeyConfigured: boolean } };
-      assert.equal(kept.model.apiKeyConfigured, true, "an omitted key is kept");
-
-      await fetch(`${base}/api/settings`, {
-        method: "PUT",
-        headers: json,
-        body: JSON.stringify({ model: { apiKey: null } }),
-      });
-      const cleared = (await (await fetch(`${base}/api/settings`)).json()) as { model: { apiKeyConfigured: boolean } };
-      assert.equal(cleared.model.apiKeyConfigured, false, "null clears the key");
+      const fetched = (await get.json()) as { subagents: { visibleWindowHours?: number } };
+      assert.equal(fetched.subagents.visibleWindowHours, 48);
     });
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -108,10 +87,31 @@ test("PUT /api/settings rejects a bad body with 400", async () => {
       const res = await fetch(`${base}/api/settings`, {
         method: "PUT",
         headers: json,
-        body: JSON.stringify({ model: { endpoint: "ftp://nope" } }),
+        body: JSON.stringify({ subagents: { visibleWindowHours: 0 } }),
       });
       assert.equal(res.status, 400);
-      assert.deepEqual(await res.json(), { error: "model.endpoint must be an http(s) URL" });
+      assert.deepEqual(await res.json(), {
+        error: "subagents.visibleWindowHours must be an integer between 1 and 720",
+      });
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("PUT /api/settings rejects the retired model fields and points at /api/models", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gps-settings-routes-models-"));
+  try {
+    await withServer(join(dir, "settings.json"), async (base) => {
+      const res = await fetch(`${base}/api/settings`, {
+        method: "PUT",
+        headers: json,
+        body: JSON.stringify({ modelProfiles: [] }),
+      });
+      assert.equal(res.status, 400);
+      assert.deepEqual(await res.json(), {
+        error: '"modelProfiles" is no longer a deployment setting; configure models through /api/models',
+      });
     });
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -137,7 +137,7 @@ test("a non-local non-manager principal can GET but not PUT", async () => {
         const put = await fetch(`${base}/api/settings`, {
           method: "PUT",
           headers: json,
-          body: JSON.stringify({ model: { provider: "p" } }),
+          body: JSON.stringify({ subagents: { visibleWindowHours: 48 } }),
         });
         assert.equal(put.status, 403, "a researcher cannot overwrite shared settings");
       },
@@ -149,64 +149,12 @@ test("a non-local non-manager principal can GET but not PUT", async () => {
         const put = await fetch(`${base}/api/settings`, {
           method: "PUT",
           headers: json,
-          body: JSON.stringify({ model: { provider: "p" } }),
+          body: JSON.stringify({ subagents: { visibleWindowHours: 48 } }),
         });
         assert.equal(put.status, 200, "a hosted manager may write");
       },
       fixedPrincipal(manager),
     );
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("PUT /api/settings stores multiple model profiles and redacts their keys", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "gps-settings-routes-models-"));
-  try {
-    await withServer(join(dir, "settings.json"), async (base) => {
-      const body = {
-        modelProfiles: [
-          {
-            id: "lab",
-            provider: "ollama-local",
-            model: "qwen3.8:latest",
-            endpoint: "http://localhost:11434/v1",
-            apiKey: "secret-key",
-          },
-        ],
-        activeModelId: "settings:lab",
-      };
-      const put = await fetch(`${base}/api/settings`, {
-        method: "PUT",
-        headers: json,
-        body: JSON.stringify(body),
-      });
-      assert.equal(put.status, 200);
-      const view = (await put.json()) as {
-        models: Array<{ id: string; source: string; apiKeyConfigured: boolean }>;
-        activeModelId?: string;
-      };
-      assert.equal(view.activeModelId, "settings:lab");
-      const profile = view.models.find((entry) => entry.id === "settings:lab");
-      assert.equal(profile?.source, "settings");
-      assert.equal(profile?.apiKeyConfigured, true);
-      assert.ok(!JSON.stringify(view).includes("secret-key"), "the view never carries the key");
-
-      const edited = await fetch(`${base}/api/settings`, {
-        method: "PUT",
-        headers: json,
-        body: JSON.stringify({
-          modelProfiles: [{ id: "lab", provider: "ollama-local", model: "qwen3.8:14b" }],
-        }),
-      });
-      assert.equal(edited.status, 200);
-      const next = (await edited.json()) as {
-        models: Array<{ id: string; model: string; apiKeyConfigured: boolean }>;
-      };
-      const kept = next.models.find((entry) => entry.id === "settings:lab");
-      assert.equal(kept?.model, "qwen3.8:14b");
-      assert.equal(kept?.apiKeyConfigured, true, "an omitted key is kept by profile id");
-    });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -1,8 +1,9 @@
 /**
- * The settings dialog: the status-bar gear opens it, the left tab list switches
- * panels, and Save persists through `/api/settings`. Opening the dialog must not
- * remount the runtime owner (it lives in the StatusBar, not in `SessionView`),
- * which the transcript marker check covers.
+ * The settings dialog: the status-bar gear opens it, the Model tab edits the
+ * runtime's OWN model config (provider → models → default), and adding a
+ * provider goes through the collapsed "+ Add model provider" form. Opening the
+ * dialog must not remount the runtime owner (it lives in the StatusBar, not in
+ * `SessionView`), which the transcript marker check covers.
  *
  * Prereq: `npm run build -w @gps/transport-client`. Needs a Chromium
  * (SKIPs without one).
@@ -22,27 +23,44 @@ import {
   warmWorkbench,
 } from "./harness.mjs";
 
-const VIEW = {
-  model: { provider: "ollama-local", model: "qwen3.8:latest", endpoint: "http://h/v1", apiKeyConfigured: true },
-  models: [
-    {
-      id: "env:model",
-      source: "env",
-      provider: "ollama-local",
-      model: "qwen3.8:latest",
-      endpoint: "http://h/v1",
-      apiKeyConfigured: true,
-    },
-  ],
-  activeModelId: "env:model",
+const SETTINGS = {
   plugins: {},
   agent: {},
+  subagents: {},
+  thread: {},
+  hpc: { endpoints: [] },
   runtime: "dsh",
   settingsPath: "/tmp/settings.json",
 };
 
+const MODELS = {
+  providers: [
+    {
+      id: "deepseek-official",
+      name: "DeepSeek",
+      kind: "official",
+      configured: true,
+      apiKeyConfigured: true,
+      models: [
+        { id: "deepseek-v4-flash", name: "DeepSeek V4 Flash" },
+        { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro" },
+      ],
+    },
+    {
+      id: "openai",
+      name: "OpenAI",
+      kind: "catalog",
+      configured: false,
+      apiKeyConfigured: false,
+      models: [{ id: "gpt-4", name: "GPT-4" }],
+    },
+  ],
+  active: { provider: "deepseek-official", model: "deepseek-v4-flash" },
+  diagnostics: [],
+};
+
 test(
-  "the gear opens the settings dialog and Save persists",
+  "the gear opens Settings, a model can be selected, and a provider can be added",
   { timeout: 240_000 },
   async (t) => {
     const executablePath = findChromium();
@@ -64,12 +82,21 @@ test(
 
       await mockWorkbenchSurfaces(page);
       await mockRecordSurface(page);
-      const puts = [];
-      await page.route("**/api/settings", async (route) => {
-        const request = route.request();
-        if (request.method() === "PUT") puts.push(request.postDataJSON());
-        return route.fulfill({ json: VIEW });
+      const selections = [];
+      const saves = [];
+      await page.route("**/api/settings", (route) => route.fulfill({ json: SETTINGS }));
+      await page.route("**/api/models/active", async (route) => {
+        selections.push(route.request().postDataJSON());
+        return route.fulfill({ json: MODELS });
       });
+      await page.route("**/api/models/providers", async (route) => {
+        saves.push(route.request().postDataJSON());
+        return route.fulfill({ json: MODELS });
+      });
+      await page.route("**/api/models/discover", (route) =>
+        route.fulfill({ json: { models: [{ id: "gpt-4", name: "GPT-4" }] } }),
+      );
+      await page.route("**/api/models", (route) => route.fulfill({ json: MODELS }));
 
       await page.goto(`http://localhost:${port}/projects/p1/sessions/s1`, {
         waitUntil: "domcontentloaded",
@@ -78,21 +105,22 @@ test(
 
       await page.getByRole("button", { name: "Settings" }).click();
       await page.getByRole("dialog").waitFor({ timeout: 10_000 });
-      await page.getByRole("tab", { name: "Plugins" }).click();
-      await page.getByText("Plugin configuration is coming soon.").waitFor({ timeout: 5_000 });
-      await page.getByRole("tab", { name: "Model" }).click();
+      await page.getByText("DeepSeek", { exact: true }).first().waitFor({ timeout: 10_000 });
+      await page.getByText(/Default: DeepSeek/).waitFor({ timeout: 10_000 });
 
-      await page.getByLabel("Provider").fill("from-ui");
-      await page.getByLabel("Model", { exact: true }).fill("from-ui-model");
-      await page.getByRole("button", { name: "Add" }).click();
-      await page.getByRole("button", { name: "Save" }).click();
-      await page.getByText(/Saved — the next turn uses the selected model/).waitFor({ timeout: 10_000 });
+      await page.getByLabel("Use DeepSeek / deepseek-v4-pro").check();
+      await page.waitForTimeout(200);
+      assert.deepEqual(selections[0], {
+        provider: "deepseek-official",
+        model: "deepseek-v4-pro",
+      });
 
-      assert.equal(puts.length, 1);
-      assert.equal(puts[0].modelProfiles[0].provider, "from-ui");
-      assert.equal(puts[0].modelProfiles[0].model, "from-ui-model");
-      assert.match(puts[0].activeModelId, /^settings:/);
-      assert.ok(!("model" in puts[0]), "the legacy single-model section is not sent");
+      await page.getByRole("button", { name: "Add model provider" }).click();
+      await page.getByLabel("Provider", { exact: true }).selectOption("openai");
+      await page.getByLabel(/API key/).fill("sk-test");
+      await page.getByRole("button", { name: "Add provider" }).click();
+      await page.waitForTimeout(200);
+      assert.deepEqual(saves[0], { provider: "openai", apiKey: "sk-test" });
 
       await page.getByRole("button", { name: "Close" }).click();
       assert.equal(await page.getByText(HISTORY_MARKER).count(), 1, "the transcript survived the dialog");

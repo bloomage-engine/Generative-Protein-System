@@ -43,17 +43,27 @@ function pluginWithBindings(seen: NodeJS.ProcessEnv[]): RuntimePlugin {
   };
 }
 
-test("the settings file wins over the ambient launch env in the binding", async () => {
+function settingsWithMcp(server: string): string {
+  return JSON.stringify({
+    plugins: {},
+    agent: {},
+    mcp: {
+      servers: [
+        { id: server, scope: "global", enabled: true, transport: "stdio", command: server },
+      ],
+    },
+  });
+}
+
+function mcpServerId(env: NodeJS.ProcessEnv | undefined): string | undefined {
+  const parsed = JSON.parse(env?.GPS_MCP_SECRET_CONFIG ?? "[]") as { id?: string }[];
+  return parsed[0]?.id;
+}
+
+test("the current settings reach the environment binding and model env is stripped", async () => {
   const dir = await mkdtemp(join(tmpdir(), "gps-composition-settings-"));
   const settingsPath = join(dir, "settings.json");
-  await writeFile(
-    settingsPath,
-    JSON.stringify({
-      model: { provider: "from-file", model: "file-model", endpoint: "http://file/v1", apiKey: "file-key" },
-      plugins: {},
-      agent: {},
-    }),
-  );
+  await writeFile(settingsPath, settingsWithMcp("catalog-a"));
   const seen: NodeJS.ProcessEnv[] = [];
   try {
     const backend = await createBackend(
@@ -69,10 +79,9 @@ test("the settings file wins over the ambient launch env in the binding", async 
     await backend.environments.acquire(PRINCIPAL, "project-default", "main");
     const captured = seen.at(-1);
     assert.ok(captured, "localBinding was called when the environment was built");
-    assert.equal(captured.DSH_PROVIDER, "from-file");
-    assert.equal(captured.DSH_MODEL, "file-model");
-    assert.equal(captured.GPS_MODEL_ENDPOINT, "http://file/v1");
-    assert.equal(captured.GPS_MODEL_API_KEY, "file-key");
+    assert.equal(mcpServerId(captured), "catalog-a");
+    assert.equal(captured.DSH_PROVIDER, undefined, "model configuration is not a deployment env");
+    assert.equal(captured.DSH_MODEL, undefined);
     assert.equal(backend.settingsPath, settingsPath);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -82,13 +91,7 @@ test("the settings file wins over the ambient launch env in the binding", async 
 test("a settings change reaches the NEXT environment, not a stale boot binding", async () => {
   const dir = await mkdtemp(join(tmpdir(), "gps-composition-rebind-"));
   const settingsPath = join(dir, "settings.json");
-  const writeModel = async (provider: string, model: string): Promise<void> => {
-    await writeFile(
-      settingsPath,
-      JSON.stringify({ model: { provider, model }, plugins: {}, agent: {} }),
-    );
-  };
-  await writeModel("first-provider", "first-model");
+  await writeFile(settingsPath, settingsWithMcp("catalog-a"));
   const seen: NodeJS.ProcessEnv[] = [];
   try {
     const backend = await createBackend(
@@ -100,13 +103,12 @@ test("a settings change reaches the NEXT environment, not a stale boot binding",
       [pluginWithBindings(seen)],
     );
     await backend.environments.acquire(PRINCIPAL, "project-default", "main");
-    assert.equal(seen.at(-1)?.DSH_PROVIDER, "first-provider");
+    assert.equal(mcpServerId(seen.at(-1)), "catalog-a");
 
-    await writeModel("second-provider", "second-model");
+    await writeFile(settingsPath, settingsWithMcp("catalog-b"));
     await backend.environments.release?.(PRINCIPAL, "project-default");
     await backend.environments.acquire(PRINCIPAL, "project-default", "main");
-    assert.equal(seen.at(-1)?.DSH_PROVIDER, "second-provider");
-    assert.equal(seen.at(-1)?.DSH_MODEL, "second-model");
+    assert.equal(mcpServerId(seen.at(-1)), "catalog-b");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

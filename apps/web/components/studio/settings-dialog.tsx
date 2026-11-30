@@ -16,14 +16,12 @@ import {
   DEFAULT_SETTINGS_API,
   fetchSettings,
   updateSettings,
-  type ModelProfilePatch,
   type RuntimeSettingsPatch,
-  type RuntimeSettingsView,
 } from "@gps/transport-client";
 import { useStudioStore } from "@/store/studio-store";
-import { desktopBridge } from "@/lib/desktop-bridge";
 import { HpcTab } from "@/components/studio/hpc-tab";
 import { McpTab } from "@/components/studio/mcp-tab";
+import { ModelSettings } from "@/components/studio/model-settings";
 import { SkillsTab } from "@/components/studio/skills-tab";
 
 export const SETTINGS_API = process.env.NEXT_PUBLIC_SETTINGS_URL ?? DEFAULT_SETTINGS_API;
@@ -35,13 +33,6 @@ export function SettingsDialog() {
   const closeSettings = useStudioStore((s) => s.closeSettings);
   const projectId = useStudioStore((s) => s.projectId);
   const worktreeId = useStudioStore((s) => s.activeWorktreeId);
-  const [view, setView] = React.useState<RuntimeSettingsView | null>(null);
-  const [activeModelId, setActiveModelId] = React.useState<string | null>(null);
-  const [draftProfiles, setDraftProfiles] = React.useState<ModelProfilePatch[]>([]);
-  const [newProvider, setNewProvider] = React.useState("");
-  const [newModel, setNewModel] = React.useState("");
-  const [newEndpoint, setNewEndpoint] = React.useState("");
-  const [newApiKey, setNewApiKey] = React.useState("");
   const [subagentsWindow, setSubagentsWindow] = React.useState("");
   const [subagentsWindowCleared, setSubagentsWindowCleared] = React.useState(false);
   const [threadVisibleCount, setThreadVisibleCount] = React.useState("");
@@ -57,22 +48,6 @@ export function SettingsDialog() {
     fetchSettings(SETTINGS_API)
       .then((next) => {
         if (!active) return;
-        setView(next);
-        setActiveModelId(next.activeModelId ?? null);
-        setDraftProfiles(
-          (next.models ?? [])
-            .filter((entry) => entry.source === "settings")
-            .map((entry) => ({
-              id: entry.id.replace(/^settings:/, ""),
-              provider: entry.provider,
-              model: entry.model,
-              ...(entry.endpoint === undefined ? {} : { endpoint: entry.endpoint }),
-            })),
-        );
-        setNewProvider("");
-        setNewModel("");
-        setNewEndpoint("");
-        setNewApiKey("");
         const n = next.subagents?.visibleWindowHours;
         setSubagentsWindow(n === undefined ? "" : String(n));
         setSubagentsWindowCleared(false);
@@ -94,10 +69,7 @@ export function SettingsDialog() {
   const save = async (): Promise<void> => {
     setStatus("saving");
     setError(null);
-    const patch: RuntimeSettingsPatch = {
-      modelProfiles: draftProfiles,
-      activeModelId,
-    };
+    const patch: RuntimeSettingsPatch = {};
     // Blank + not an explicit reset = leave the stored subagents window untouched.
     if (!(subagentsWindow === "" && !subagentsWindowCleared)) {
       patch.subagents = {
@@ -111,13 +83,7 @@ export function SettingsDialog() {
       };
     }
     try {
-      const next = await updateSettings(SETTINGS_API, patch);
-      setView(next);
-      setActiveModelId(next.activeModelId ?? null);
-      setNewProvider("");
-      setNewModel("");
-      setNewEndpoint("");
-      setNewApiKey("");
+      await updateSettings(SETTINGS_API, patch);
       setStatus("saved");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -125,43 +91,11 @@ export function SettingsDialog() {
     }
   };
 
-  const canRestart = Boolean(desktopBridge()?.restartHost);
-
-  const addProfile = (): void => {
-    const provider = newProvider.trim();
-    const model = newModel.trim();
-    if (!provider || !model) return;
-    const id = `model-${Date.now().toString(36)}`;
-    const endpoint = newEndpoint.trim();
-    setDraftProfiles((profiles) => [
-      ...profiles,
-      {
-        id,
-        provider,
-        model,
-        ...(endpoint === "" ? {} : { endpoint }),
-        ...(newApiKey === "" ? {} : { apiKey: newApiKey }),
-      },
-    ]);
-    setActiveModelId(`settings:${id}`);
-    setNewProvider("");
-    setNewModel("");
-    setNewEndpoint("");
-    setNewApiKey("");
-  };
-  const removeProfile = (id: string): void => {
-    setDraftProfiles((profiles) => profiles.filter((profile) => profile.id !== id));
-    if (activeModelId === `settings:${id}`) setActiveModelId(null);
-  };
-
   return (
     <Dialog
       open={open}
       onOpenChange={(next) => {
         if (next) return;
-        // Escape/backdrop/Close: drop any typed plaintext key so it cannot
-        // linger in memory until the dialog is reopened.
-        setNewApiKey("");
         closeSettings();
       }}
     >
@@ -186,156 +120,8 @@ export function SettingsDialog() {
             <TabsTrigger value="hpc">HPC</TabsTrigger>
             <TabsTrigger value="mcp">MCP</TabsTrigger>
           </TabsList>
-          <TabsContent value="model" className="min-h-0 space-y-6 overflow-y-auto pr-1">
-            {status === "loading" ? (
-              <p className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Loader2 className="size-4 animate-spin" />
-                Loading…
-              </p>
-            ) : (
-              <>
-                {view && view.runtime !== "dsh" ? (
-                  <p className="text-xs text-muted-foreground">
-                    The active runtime is <span className="font-medium">{view.runtime}</span>; the
-                    model route applies to dsh.
-                  </p>
-                ) : null}
-                <section className="space-y-3">
-                  <h3 className="text-sm font-semibold">Models</h3>
-                  {view && (view.modelDiagnostics ?? []).length > 0 ? (
-                    <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
-                      <p className="font-medium">Runtime model diagnostics</p>
-                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">
-                        {(view.modelDiagnostics ?? []).map((line) => (
-                          <li key={line}>{line}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  ) : null}
-                  {view && (view.models ?? []).length > 0 ? (
-                    <ul className="space-y-2">
-                      {(view.models ?? []).map((entry) => (
-                        <li key={entry.id} className="flex items-start gap-3 rounded-md border p-3">
-                          <input
-                            type="radio"
-                            name="active-model"
-                            className="mt-1"
-                            checked={activeModelId === entry.id}
-                            onChange={() => setActiveModelId(entry.id)}
-                            aria-label={`Use ${entry.provider}/${entry.model}`}
-                          />
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2 text-sm">
-                              <span className="font-medium">{entry.provider}</span>
-                              <span className="text-muted-foreground">/</span>
-                              <span>{entry.model}</span>
-                              <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">
-                                {entry.source}
-                              </span>
-                            </div>
-                            {entry.endpoint ? (
-                              <p className="truncate text-xs text-muted-foreground">{entry.endpoint}</p>
-                            ) : null}
-                            <p className="text-xs text-muted-foreground">
-                              {entry.source === "dsh"
-                                ? "Configured in dsh"
-                                : entry.apiKeyConfigured
-                                  ? "API key configured"
-                                  : "No API key"}
-                            </p>
-                          </div>
-                          {entry.source === "settings" ? (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => removeProfile(entry.id.replace(/^settings:/, ""))}
-                            >
-                              Remove
-                            </Button>
-                          ) : null}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-sm text-muted-foreground">
-                      No model configured. Add one below, or configure dsh / .env.
-                    </p>
-                  )}
-                </section>
-                <section className="space-y-3">
-                  <h3 className="text-sm font-semibold">Add model</h3>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="grid gap-1 text-xs">
-                      <span className="text-muted-foreground">Provider</span>
-                      <Input
-                        value={newProvider}
-                        onChange={(e) => setNewProvider(e.target.value)}
-                        placeholder="e.g. ollama-local"
-                      />
-                    </label>
-                    <label className="grid gap-1 text-xs">
-                      <span className="text-muted-foreground">Model</span>
-                      <Input
-                        value={newModel}
-                        onChange={(e) => setNewModel(e.target.value)}
-                        placeholder="e.g. qwen3.8:latest"
-                      />
-                    </label>
-                    <label className="grid gap-1 text-xs">
-                      <span className="text-muted-foreground">Endpoint · optional</span>
-                      <Input
-                        value={newEndpoint}
-                        onChange={(e) => setNewEndpoint(e.target.value)}
-                        placeholder="http://localhost:11434/v1"
-                      />
-                    </label>
-                    <label className="grid gap-1 text-xs">
-                      <span className="text-muted-foreground">API key · optional</span>
-                      <Input
-                        type="password"
-                        autoComplete="off"
-                        value={newApiKey}
-                        onChange={(e) => setNewApiKey(e.target.value)}
-                        placeholder="leave blank if not required"
-                      />
-                    </label>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => {
-                      addProfile();
-                      setStatus("idle");
-                    }}
-                    disabled={!newProvider.trim() || !newModel.trim()}
-                  >
-                    Add
-                  </Button>
-                </section>
-                <div className="flex items-center gap-3">
-                  <Button type="button" onClick={() => void save()} disabled={status === "saving"}>
-                    {status === "saving" ? <Loader2 className="size-4 animate-spin" /> : null}
-                    Save
-                  </Button>
-                  {canRestart ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => void desktopBridge()?.restartHost?.()}
-                    >
-                      Restart service
-                    </Button>
-                  ) : null}
-                  {status === "saved" ? (
-                    <span className="text-xs text-muted-foreground">
-                      Saved — the next turn uses the selected model.
-                    </span>
-                  ) : null}
-                  {error ? <span className="text-xs text-destructive">{error}</span> : null}
-                </div>
-              </>
-            )}
+          <TabsContent value="model" className="min-h-0 overflow-y-auto pr-1">
+            <ModelSettings />
           </TabsContent>
           <TabsContent value="plugins" className="min-h-0 overflow-y-auto pr-1">
             <EmptySection title="Plugins" body="Plugin configuration is coming soon." />

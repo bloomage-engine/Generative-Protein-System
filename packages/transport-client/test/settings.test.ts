@@ -34,9 +34,11 @@ async function withFetch(
 }
 
 const VIEW = {
-  model: { provider: "ollama-local", apiKeyConfigured: true },
   plugins: {},
   agent: {},
+  subagents: {},
+  thread: {},
+  hpc: { endpoints: [] },
   runtime: "dsh",
   settingsPath: "/tmp/settings.json",
 };
@@ -46,24 +48,24 @@ test("fetchSettings GETs the view", async () => {
     const view = await fetchSettings("/api/settings");
     assert.equal(calls[0]!.method, "GET");
     assert.equal(calls[0]!.url, "/api/settings");
-    assert.equal(view.model.provider, "ollama-local");
-    assert.equal(view.model.apiKeyConfigured, true);
+    assert.equal(view.runtime, "dsh");
+    assert.equal(view.settingsPath, "/tmp/settings.json");
   });
 });
 
 test("updateSettings PUTs the patch as JSON", async () => {
   await withFetch(200, VIEW, async (calls) => {
-    await updateSettings("/api/settings", { model: { provider: "p", apiKey: null } });
+    await updateSettings("/api/settings", { subagents: { visibleWindowHours: 48 } });
     assert.equal(calls[0]!.method, "PUT");
-    assert.equal(calls[0]!.body, JSON.stringify({ model: { provider: "p", apiKey: null } }));
+    assert.equal(calls[0]!.body, JSON.stringify({ subagents: { visibleWindowHours: 48 } }));
   });
 });
 
 test("a failed request throws with the upstream error text", async () => {
-  await withFetch(400, { error: "model.endpoint must be an http(s) URL" }, async () => {
+  await withFetch(400, { error: "subagents.visibleWindowHours must be an integer between 1 and 720" }, async () => {
     await assert.rejects(
-      () => updateSettings("/api/settings", { model: { endpoint: "ftp://x" } }),
-      /model\.endpoint must be an http\(s\) URL/,
+      () => updateSettings("/api/settings", { subagents: { visibleWindowHours: 0 } }),
+      /subagents\.visibleWindowHours must be an integer between 1 and 720/,
     );
   });
 });
