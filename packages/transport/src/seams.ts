@@ -44,6 +44,7 @@ export type {
 export type {
   RuntimeBinding,
   RuntimeCapabilities,
+  RuntimeDefaultModel,
   RuntimeFactory,
   RuntimePlugin,
 } from "./runtime.js";

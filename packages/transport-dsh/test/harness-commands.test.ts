@@ -47,7 +47,7 @@ async function adapterCase(
     bridgeDir: dir,
     createBridge: () => bridge,
   });
-  await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+  await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
   return { dir, store, client, bridge, adapter };
 }
 
@@ -338,7 +338,7 @@ test("a bridge that cannot list falls back to the curated harness catalog", asyn
     createBridge: () => bridge,
   });
   try {
-    await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: new FakeRecordStore() });
+    await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: new FakeRecordStore() });
     await warmTurn(adapter, client);
     assert.deepEqual(
       (await adapter.listCommands()).map((d) => d.id),

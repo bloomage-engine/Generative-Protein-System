@@ -88,7 +88,7 @@ async function makeAdapter(opts: {
     }),
   });
   await adapter.init({
-    binding: { runtime: "dsh", config: {} },
+    binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } },
     recordStore: RECORD_STORE,
     ...(opts.workspace === undefined ? {} : { workspace: opts.workspace }),
   });

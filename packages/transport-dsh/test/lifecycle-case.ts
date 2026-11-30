@@ -54,7 +54,7 @@ export async function dshLifecycleCase(): Promise<AdapterLifecycleCase> {
   };
   const client = new ScriptedClient();
   const adapter = new DshRuntimeAdapter({ createClient: () => client, transcriptDir: dir });
-  await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+  await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
 
   return {
     adapter,

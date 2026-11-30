@@ -60,7 +60,7 @@ test("the catalog is served before the harness child has ever started", async ()
   const client = new FakeDshClient();
   const adapter = new DshRuntimeAdapter({ createClient: () => client, transcriptDir: dir });
   try {
-    await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: new FakeRecordStore() });
+    await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: new FakeRecordStore() });
     const catalog = await adapter.listCommands();
     assert.deepEqual(
       catalog.map((d) => [d.id, d.invocationText]),
@@ -151,7 +151,7 @@ test("/new forgets the conversation: the next turn starts a fresh harness sessio
   const client = new HomeBackedClient();
   const adapter = new DshRuntimeAdapter({ createClient: () => client, transcriptDir: dir });
   try {
-    await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
 
     await collect(adapter.run(session(), [command("hi", "u1")]));
     const first = client.sessionIds[0]!;

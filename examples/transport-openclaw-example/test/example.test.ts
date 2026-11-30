@@ -12,6 +12,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   OpenClawRuntimeAdapter,
+  runtimePlugins,
   type OpenClawRuntimeAdapterOptions,
 } from "@gps/transport-openclaw";
 import { createTransportService } from "@gps/transport-service";
@@ -114,7 +115,7 @@ async function bootExample(
   const adapter = new OpenClawRuntimeAdapter({
     createGateway: scriptedFactory(history, commandEntries),
   });
-  const app = await createTransportService({ adapters: [adapter] });
+  const app = await createTransportService({ adapters: [adapter], plugins: runtimePlugins });
   await app.listen({ port: 0, host: "127.0.0.1" });
   const address = app.server.address();
   assert.ok(address && typeof address === "object", "server must be listening on a TCP port");

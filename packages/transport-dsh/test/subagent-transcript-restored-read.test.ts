@@ -67,7 +67,7 @@ test("subagentTranscript serves the record's transcript for a RESTORED subagent"
       bindingDshHome: home,
       transcriptDir: home,
     });
-    await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
     try {
       // The panel still lists the restored row (Task 5's `restore`), on the
       // STABLE id — the transcript read is keyed on that same identity.

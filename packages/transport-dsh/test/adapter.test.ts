@@ -160,7 +160,7 @@ test("run() streams user + assistant deltas, persists a Run, and saves the trans
   const client = new FakeDshClient((_sid, _text) => completedReply("am1", "Hello from dsh."));
   const adapter = new DshRuntimeAdapter({ createClient: () => client, transcriptDir: dir });
   try {
-    await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
     const deltas = await collect(adapter.run(session(), [
       { type: "add-message", message: { id: "u1", role: "user", content: "hi" } },
     ]));
@@ -209,7 +209,7 @@ test("DshAdapter mounts the parent-reporting plugin patch unconditionally", asyn
   });
   const store = new FakeRecordStore();
   try {
-    await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
     assert.ok(
       captured.some((p) => p.includes("subagent-reporting-")),
       "the parent-reporting patch is present in `patches`",
@@ -231,7 +231,7 @@ test("a request that beats the background init waits for it instead of failing",
     // starts `init` in the background (docs/adr/0008), so the run, the catalog
     // read and a watch attach can all beat it. Every one of them must WAIT for
     // it — the dsh init has a real await before the behavior exists.
-    const initializing = adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    const initializing = adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
     const pushed: unknown[] = [];
     const unsubscribe = adapter.subscribe("sess-1", (snapshot) => pushed.push(snapshot));
 
@@ -288,7 +288,7 @@ test(
   };
   const adapter = new DshRuntimeAdapter({ createClient: () => client, transcriptDir: dir });
   try {
-    await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
 
     const run = adapter.run(session(), [
       { type: "add-message", message: { id: "u1", role: "user", content: "hi" } },
@@ -335,7 +335,7 @@ test("a fresh adapter instance cold-starts from the record and reconciles histor
     transcriptDir: dir,
   });
   try {
-    await adapter1.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter1.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
     await collect(adapter1.run(session(), [
       { type: "add-message", message: { id: "u1", role: "user", content: "hi" } },
     ]));
@@ -349,7 +349,7 @@ test("a fresh adapter instance cold-starts from the record and reconciles histor
       createClient: () => new FakeDshClient(() => []),
       transcriptDir: dir,
     });
-    await adapter2.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter2.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
     const deltas = await collect(adapter2.run(session(), []));
     const reconcile = deltas.find((d) => d.type === "reconcile") as
       | { messages: { id: string; role: string }[] }
@@ -372,7 +372,7 @@ test("harness session ids are generation-scoped, so a restart never prompts an i
   const first = new HomeBackedClient(home);
   const adapter1 = new DshRuntimeAdapter({ createClient: () => first, transcriptDir: dir });
   try {
-    await adapter1.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter1.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
 
     // Every prompt lands on an id minted for THIS child generation — never the
     // bare session key, which an earlier generation may already have created.
@@ -407,7 +407,7 @@ test("harness session ids are generation-scoped, so a restart never prompts an i
     const store2 = new FakeRecordStore();
     const second = new HomeBackedClient(home);
     const adapter2 = new DshRuntimeAdapter({ createClient: () => second, transcriptDir: dir });
-    await adapter2.init({ binding: { runtime: "dsh", config: {} }, recordStore: store2 });
+    await adapter2.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store2 });
     const restarted = await collect(adapter2.run(session(), [
       { type: "add-message", message: { id: "u3", role: "user", content: "after restart" } },
     ]));
@@ -430,7 +430,7 @@ test("a harness id another process already took falls back to a fresh harness se
   const client = new CollidingHomeClient();
   const adapter = new DshRuntimeAdapter({ createClient: () => client, transcriptDir: dir });
   try {
-    await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
 
     // First attempt collides; the adapter must retry on a fresh id so the turn
     // settles with a reply instead of dying as an error.
@@ -525,6 +525,50 @@ test("the harness's agent-default-model is used when the binding names no route"
   }
 });
 
+test("an empty binding uses the harness's injected default model", async () => {
+  let seenProvider: string | undefined;
+  let seenModel: string | undefined;
+  const adapter = new DshRuntimeAdapter({
+    createClient: (options): DshTurnClient => {
+      seenProvider = options.provider;
+      seenModel = options.model;
+      return { start: async () => {}, close: async () => {}, runTurn: async () => {} };
+    },
+    transcriptDir: join(tmpdir(), "gps-composed-model-test"),
+    readDefaultModel: async () => ({
+      selection: { provider: "lab-route", model: "lab-model", origin: "composed" },
+      diagnostics: [],
+    }),
+  });
+  await adapter.init({
+    binding: { runtime: "dsh", config: {} },
+    recordStore: { addRun: async () => {} },
+  });
+  assert.equal(seenProvider, "lab-route");
+  assert.equal(seenModel, "lab-model");
+});
+
+test("a harness that reports no effective model fails init with its diagnostic", async () => {
+  const adapter = new DshRuntimeAdapter({
+    createClient: (): DshTurnClient => ({
+      start: async () => {},
+      close: async () => {},
+      runTurn: async () => {},
+    }),
+    transcriptDir: join(tmpdir(), "gps-no-model-test"),
+    readDefaultModel: async () => ({
+      diagnostics: ["dsh --dump-config reported no agent-default-model entry"],
+    }),
+  });
+  await assert.rejects(
+    adapter.init({
+      binding: { runtime: "dsh", config: {} },
+      recordStore: { addRun: async () => {} },
+    }),
+    /reported no agent-default-model entry/,
+  );
+});
+
 test("a failing route write does not fail init", async () => {
   const home = await mkdtemp(join(tmpdir(), "gps-route-fail-"));
   try {
@@ -537,7 +581,7 @@ test("a failing route write does not fail init", async () => {
     await adapter.init({
       binding: {
         runtime: "dsh",
-        config: { home, provider: "p", endpoint: "http://x/v1", apiKey: "k" },
+        config: { home, provider: "p", model: "m", endpoint: "http://x/v1", apiKey: "k" },
       },
       recordStore: { addRun: async () => {} },
     });
@@ -555,7 +599,7 @@ test("a turn/end reason of error settles the session to error and persists an er
   ]);
   const adapter = new DshRuntimeAdapter({ createClient: () => client, transcriptDir: dir });
   try {
-    await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
     const deltas = await collect(adapter.run(session(), [
       { type: "add-message", message: { id: "u1", role: "user", content: "hi" } },
     ]));
@@ -579,7 +623,7 @@ test("a standing subscription reports live subagent runs for the session", async
     now: () => "2026-09-17T00:00:00.000Z",
   });
   try {
-    await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
     await collect(adapter.run(session(), [
       { type: "add-message", message: { id: "u1", role: "user", content: "delegate" } },
     ]));
@@ -642,7 +686,7 @@ test("a subagent started during the first turn is listed mid-turn and after", as
   };
   adapter = new DshRuntimeAdapter({ createClient: () => client, transcriptDir: dir });
   try {
-    await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
     await collect(adapter.run(session(), [
       { type: "add-message", message: { id: "u1", role: "user", content: "delegate" } },
     ]));
@@ -669,7 +713,7 @@ test("a finished subagent run belongs to the session's ledger across an adapter 
   const client = new FakeDshClient(() => completedReply("am1", "Hello from dsh."));
   try {
     const first = new DshRuntimeAdapter({ createClient: () => client, transcriptDir: dir, now });
-    await first.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await first.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
     await collect(first.run(session(), [
       { type: "add-message", message: { id: "u1", role: "user", content: "delegate" } },
     ]));
@@ -696,7 +740,7 @@ test("a finished subagent run belongs to the session's ledger across an adapter 
       transcriptDir: dir,
       now,
     });
-    await restarted.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await restarted.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
     const restored = await restarted.subagents("sess-1");
     await restarted.abort();
     assert.equal(restored.length, 1, "a finished subagent run survives an adapter restart");
@@ -729,7 +773,7 @@ test("subagentTranscript serves the child's record and null for a foreign child"
   });
   try {
     await adapter.init({
-      binding: { runtime: "dsh", config: {} },
+      binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } },
       recordStore: store,
       workspace: { toAgentPath: () => "/proj/one", root: "/proj/one" } as never,
     });
@@ -808,7 +852,7 @@ test("live assistant frames reach the transcript through the bridge watch", asyn
     bridgeDir: dir,
   });
   try {
-    await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
     // The turn's live frames are produced through the captured bridge listener.
     client.duringTurn = (sessionId) => {
       // The real wire carries turn/step only on `start`; chunk/end carry just
@@ -861,7 +905,7 @@ test("abort cancels the harness turn through the bridge", async () => {
     bridgeDir: dir,
   });
   try {
-    await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
     const turn = (async () => {
       for await (const _delta of adapter.run(sessionState({ sessionId: "sess-1" }), [
         { type: "add-message", message: { id: "u1", role: "user", content: "hi" } },

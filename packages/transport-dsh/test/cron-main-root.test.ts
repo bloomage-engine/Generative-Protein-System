@@ -47,7 +47,7 @@ async function launched(opts: { projectRoot?: string }): Promise<{ cron: string;
   });
   try {
     await adapter.init({
-      binding: { runtime: "dsh", config: {} },
+      binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } },
       recordStore: noRecordStore,
       // The child runs in a LINKED worktree; its cwd is the worktree checkout.
       workspace: workspaceAt("/agent/root/drought-screen/.worktrees/exp-a"),

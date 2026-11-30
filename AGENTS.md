@@ -53,10 +53,15 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
 - `npm run dev:service` / `npm run dev:web` — individually
 - The service runs **dsh**. Provider/model resolve from the merged Settings
   catalog: the user's manual selection, then `.env` `MODEL_*` (one profile),
-  then the harness's `agent-default-model`, then a configured `llm-pi-ai` route.
-  There is no hidden provider fallback. A model change releases cached
-  environments (the next turn starts a fresh dsh child); an active run answers
-  409 instead of being interrupted. `DSH_*` launch knobs cannot be spelled in
+  then an ambient `DSH_PROVIDER`/`DSH_MODEL` pair, then the harness's OWN
+  effective default — read from `<DSH_HOME>/settings.yaml`'s
+  `agent-default-model`, else from the composed profile tree via
+  `dsh --profile <profile> --dump-config`. There is no hidden provider
+  fallback: the adapter fails with a diagnostic when the harness reports none.
+  A model change releases cached environments AND rebuilds each Project's
+  binding from the current settings on the next acquisition (the next turn
+  starts a fresh dsh child); an active run answers 409 instead of being
+  interrupted. `DSH_*` launch knobs cannot be spelled in
   `.env`: the harness child reads the LAUNCHER's cwd `.env` as its project layer
   and hard-refuses any `DSH_*`/`XDG_*`/`DYLD_*` key there; an exported `DSH_*`
   wins. The route's credential NAME (`apiKeyEnv`, e.g. `OLLAMA_LOCAL_API_KEY`)

@@ -51,6 +51,7 @@ export type {
 export type {
   RuntimeBinding,
   RuntimeCapabilities,
+  RuntimeDefaultModel,
   RuntimeFactory,
   RuntimePlugin,
 } from "./seams.js";

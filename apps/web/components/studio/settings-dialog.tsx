@@ -202,6 +202,16 @@ export function SettingsDialog() {
                 ) : null}
                 <section className="space-y-3">
                   <h3 className="text-sm font-semibold">Models</h3>
+                  {view && (view.modelDiagnostics ?? []).length > 0 ? (
+                    <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+                      <p className="font-medium">Runtime model diagnostics</p>
+                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-muted-foreground">
+                        {(view.modelDiagnostics ?? []).map((line) => (
+                          <li key={line}>{line}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
                   {view && (view.models ?? []).length > 0 ? (
                     <ul className="space-y-2">
                       {(view.models ?? []).map((entry) => (
@@ -227,7 +237,11 @@ export function SettingsDialog() {
                               <p className="truncate text-xs text-muted-foreground">{entry.endpoint}</p>
                             ) : null}
                             <p className="text-xs text-muted-foreground">
-                              {entry.apiKeyConfigured ? "API key configured" : "No API key"}
+                              {entry.source === "dsh"
+                                ? "Configured in dsh"
+                                : entry.apiKeyConfigured
+                                  ? "API key configured"
+                                  : "No API key"}
                             </p>
                           </div>
                           {entry.source === "settings" ? (

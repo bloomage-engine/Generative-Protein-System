@@ -19,6 +19,7 @@ import {
   LocalEnvironmentProvider,
   LocalPrincipalResolver,
   type RuntimeAdapter,
+  type RuntimePlugin,
 } from "@gps/transport";
 import {
   createBackend,
@@ -51,6 +52,13 @@ export interface TransportServiceOptions {
    * `backend` or `createBackend()` in new code.
    */
   adapters?: RuntimeAdapter[];
+  /**
+   * Runtime plugins used to build the adapters' launch bindings. Defaults to
+   * the service's configured modules; an example that injects a non-default
+   * runtime must pass its own package's `runtimePlugins` (the production
+   * default is dsh-only).
+   */
+  plugins?: readonly RuntimePlugin[];
   recordStore?: RecordStore;
   cors?: CorsConfig;
 }
@@ -75,7 +83,7 @@ async function backendFromAdapters(options: TransportServiceOptions): Promise<Ba
   }
 
   const env = process.env;
-  const plugins = await resolveRuntimePlugins(env);
+  const plugins = options.plugins ?? (await resolveRuntimePlugins(env));
   // One authoritative store: the adapter persists Runs through its narrowed view
   // of it, and the service resolves Session identity from the same instance.
   const records = options.recordStore ?? createInMemoryRecordStore();

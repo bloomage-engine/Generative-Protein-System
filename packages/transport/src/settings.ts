@@ -8,7 +8,7 @@
  * agent capability can land without a seam change.
  */
 export interface ModelSettings {
-  /** The runtime's provider route id (dsh: `llm-pi-ai.providers.<provider>`). */
+  /** The runtime's provider route id. */
   provider?: string;
   /** The model id on that route. */
   model?: string;
@@ -39,7 +39,12 @@ export interface ModelProfileView {
   provider: string;
   model: string;
   endpoint?: string;
-  apiKeyConfigured: boolean;
+  /**
+   * Whether THIS deployment knows a credential for the route. Absent for a
+   * runtime-owned row: the runtime manages its own credentials (dsh's
+   * onboarding/credential store), so the workbench cannot claim either way.
+   */
+  apiKeyConfigured?: boolean;
 }
 
 /** A settings-owned model profile in a `PUT` body. */
@@ -182,6 +187,8 @@ export interface RuntimeSettingsView {
   /** The merged, selectable catalog: dsh + env + settings. */
   models: ModelProfileView[];
   activeModelId?: string;
+  /** Why the runtime could not report its own default model (diagnosis only). */
+  modelDiagnostics?: string[];
   plugins: Record<string, unknown>;
   agent: Record<string, unknown>;
   subagents: SubagentSettings;

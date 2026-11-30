@@ -34,9 +34,10 @@ export interface DshBinding {
   apiKeyRef?: string;
   /** Deployment MCP catalog, filtered per Project by the adapter (docs/adr/0026). */
   mcpServers?: McpServerSettings[];
-  /** The service has no selectable model; fail with an actionable message. */
-  requireModel?: boolean;
 }
+
+/** The profile the SDK protocol is served by (dsh ships it as `sdk`). */
+export const DSH_DEFAULT_PROFILE = "sdk";
 
 /** Validate an opaque binding against the dsh shape, or throw. */
 export function parseDshBinding(binding: RuntimeBinding): DshBinding {
@@ -59,7 +60,6 @@ export function parseDshBinding(binding: RuntimeBinding): DshBinding {
     mcpServers: Array.isArray(binding.config["mcpServers"])
       ? (binding.config["mcpServers"] as McpServerSettings[])
       : undefined,
-    requireModel: binding.config["requireModel"] === true ? true : undefined,
   };
 }
 
@@ -100,7 +100,6 @@ export function dshLocalBinding(
       // The service serializes this; a malformed value means no MCP tools.
     }
   }
-  if (env["GPS_REQUIRE_MODEL"] === "1") config["requireModel"] = true;
   return { runtime: "dsh", config };
 }
 

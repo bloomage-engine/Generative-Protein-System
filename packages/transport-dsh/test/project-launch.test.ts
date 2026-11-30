@@ -64,7 +64,7 @@ async function launchedPatches(project: { id: string; name: string; createdAt: s
   });
   try {
     await adapter.init({
-      binding: { runtime: "dsh", config: {} },
+      binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } },
       recordStore: noRecordStore,
       workspace: workspaceAt("/agent/root/drought-screen"),
       ...(project === undefined ? {} : { project }),

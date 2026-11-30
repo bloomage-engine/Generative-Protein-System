@@ -85,7 +85,14 @@ async function mounted(opts: {
   });
   try {
     await adapter.init({
-      binding: { runtime: "dsh", config: { mcpServers: opts.mcpServers ?? servers } },
+      binding: {
+        runtime: "dsh",
+        config: {
+          provider: "deepseek-official",
+          model: "deepseek-v4-flash",
+          mcpServers: opts.mcpServers ?? servers,
+        },
+      },
       recordStore: noRecordStore,
       ...(opts.project ? { project: opts.project } : {}),
     });

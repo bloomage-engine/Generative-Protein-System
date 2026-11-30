@@ -61,7 +61,7 @@ test("a warm attach pushes a baseline, then one push per settled run", async () 
   const client = new FakeDshClient(() => reply("am1", replyText));
   const adapter = new DshRuntimeAdapter({ createClient: () => client, transcriptDir: dir });
   try {
-    await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: noRecordStore });
+    await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: noRecordStore });
     await collect(adapter.run(session(), [{ type: "add-message", message: { id: "u1", role: "user", content: "hi" } }]));
 
     // Warm attach: the baseline is pushed synchronously on subscribe.
@@ -95,7 +95,7 @@ test("a cold attach (restart, transcript in the record) baselines asynchronously
       createClient: () => new FakeDshClient(() => reply("am1", "Hello from dsh.")),
       transcriptDir: dir,
     });
-    await adapter1.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter1.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
     await collect(adapter1.run(session(), [{ type: "add-message", message: { id: "u1", role: "user", content: "hi" } }]));
 
     // Generation 2: brand-new adapter over the same record, no in-memory
@@ -105,7 +105,7 @@ test("a cold attach (restart, transcript in the record) baselines asynchronously
       createClient: () => new FakeDshClient(() => []),
       transcriptDir: dir,
     });
-    await adapter2.init({ binding: { runtime: "dsh", config: {} }, recordStore: store });
+    await adapter2.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: store });
     const frames: WatchSnapshot[] = [];
     adapter2.subscribe("sess-1", (s) => frames.push(s));
     await tick(); // the record baseline is async
@@ -124,7 +124,7 @@ test("a watcher attached before any content receives the first settled run (no s
     transcriptDir: dir,
   });
   try {
-    await adapter.init({ binding: { runtime: "dsh", config: {} }, recordStore: noRecordStore });
+    await adapter.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: noRecordStore });
     const frames: WatchSnapshot[] = [];
     adapter.subscribe("sess-1", (s) => frames.push(s));
     await tick();

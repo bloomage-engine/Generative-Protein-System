@@ -79,7 +79,7 @@ test("adapter: a settled turn's transcript lands in the record store (not a mirr
     });
 
     await adapter.init({
-      binding: { runtime: "dsh", config: {} },
+      binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } },
       recordStore: record,
     });
 
@@ -113,7 +113,7 @@ test("adapter: a settled turn's transcript lands in the record store (not a mirr
     // store restores the transcript from the record (its `prepare` read), never
     // from a mirror file on disk.
     const restarted = new DshRuntimeAdapter({ createClient: () => new FakeDshClient() });
-    await restarted.init({ binding: { runtime: "dsh", config: {} }, recordStore: record });
+    await restarted.init({ binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } }, recordStore: record });
     const probe = await collect(restarted.run(session(), []));
     const reconcile = probe.find((d) => d.type === "reconcile") as
       | { messages: { id: string }[] }

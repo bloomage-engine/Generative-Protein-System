@@ -16,6 +16,7 @@ import type {
   ModelProfile,
   ModelProfilePatch,
   ModelSettings,
+  RuntimeDefaultModel,
   RuntimeSettings,
   RuntimeSettingsPatch,
   RuntimeSettingsView,
@@ -25,7 +26,7 @@ import type {
   ThreadSettingsPatch,
 } from "@gps/transport";
 import { isSafeRemotePath, isValidEndpointId } from "@gps/hpc";
-import { buildModelCatalog } from "./model-catalog.js";
+import { buildModelCatalog, explicitModelSelection } from "./model-catalog.js";
 import { parseMcpSettings } from "./mcp/codec.js";
 
 export function resolveSettingsPath(env: NodeJS.ProcessEnv = process.env): string {
@@ -329,12 +330,50 @@ export function mergeSettings(current: RuntimeSettings, patch: RuntimeSettingsPa
   };
 }
 
+function text(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+}
+
+/**
+ * The launch-effect fingerprint a settings PUT compares. It mirrors what
+ * `applySettingsToEnv` puts into the runtime binding, so an edit that cannot
+ * affect the launch (adding an unselected profile, a UI-only setting) does not
+ * release environments.
+ */
+export function launchFingerprint(
+  settings: RuntimeSettings,
+  env: NodeJS.ProcessEnv,
+): string {
+  const explicit = explicitModelSelection(settings, env);
+  if (explicit !== undefined) {
+    return JSON.stringify({
+      mode: explicit.source,
+      provider: explicit.profile.provider,
+      model: explicit.profile.model,
+      endpoint: explicit.profile.endpoint,
+      apiKey: explicit.profile.apiKey,
+    });
+  }
+  if (settings.activeModelId?.startsWith("dsh:default")) {
+    return JSON.stringify({ mode: "dsh-default" });
+  }
+  // Ambient launch env is the effective selection when nothing explicit wins.
+  return JSON.stringify({
+    mode: "ambient",
+    provider: text(env.DSH_PROVIDER),
+    model: text(env.DSH_MODEL),
+    endpoint: text(env.GPS_MODEL_ENDPOINT),
+    apiKey: text(env.GPS_MODEL_API_KEY),
+  });
+}
+
 export function viewOf(
   settings: RuntimeSettings,
   settingsPath: string,
   env: NodeJS.ProcessEnv,
+  runtimeModel?: RuntimeDefaultModel,
 ): RuntimeSettingsView {
-  const catalog = buildModelCatalog(settings, env);
+  const catalog = buildModelCatalog(settings, env, runtimeModel);
   const activeView = catalog.models.find((profile) => profile.id === catalog.activeModelId);
   const legacyModel = settings.model;
   const modelView =
@@ -343,7 +382,7 @@ export function viewOf(
           provider: activeView.provider,
           model: activeView.model,
           ...(activeView.endpoint === undefined ? {} : { endpoint: activeView.endpoint }),
-          apiKeyConfigured: activeView.apiKeyConfigured,
+          apiKeyConfigured: activeView.apiKeyConfigured ?? false,
         }
       : {
           ...(legacyModel.provider === undefined ? {} : { provider: legacyModel.provider }),
@@ -355,6 +394,7 @@ export function viewOf(
     model: modelView,
     models: catalog.models,
     ...(catalog.activeModelId === undefined ? {} : { activeModelId: catalog.activeModelId }),
+    ...(catalog.diagnostics.length === 0 ? {} : { modelDiagnostics: catalog.diagnostics }),
     plugins: settings.plugins,
     agent: settings.agent,
     subagents: { ...(settings.subagents ?? {}) },
@@ -371,34 +411,27 @@ export function applySettingsToEnv(
   settings: RuntimeSettings,
 ): NodeJS.ProcessEnv {
   const next: NodeJS.ProcessEnv = { ...env };
-  const catalog = buildModelCatalog(settings, env);
-  const active = catalog.active;
-  if (active !== undefined) {
-    delete next.GPS_REQUIRE_MODEL;
-    next.DSH_PROVIDER = active.provider;
-    next.DSH_MODEL = active.model;
-    // A dsh-sourced profile already owns its route in <DSH_HOME>/settings.yaml;
-    // endpoint/key must not be rewritten over it. Env/settings profiles carry
-    // the route facts the adapter applies.
-    if (active.source === "dsh") {
-      delete next.GPS_MODEL_ENDPOINT;
-      delete next.GPS_MODEL_API_KEY;
-    } else {
-      if (active.endpoint !== undefined) next.GPS_MODEL_ENDPOINT = active.endpoint;
-      else delete next.GPS_MODEL_ENDPOINT;
-      if (active.apiKey !== undefined) next.GPS_MODEL_API_KEY = active.apiKey;
-      else delete next.GPS_MODEL_API_KEY;
-    }
-  } else {
-    // No selectable model exists. The adapter sees this service-owned flag and
-    // fails with an actionable message instead of silently using a hidden
-    // DeepSeek default.
-    next.GPS_REQUIRE_MODEL = "1";
+  // A stale flag from an older launch must never survive: whether a model is
+  // available is the runtime's own fact now (it resolves its default itself).
+  delete next.GPS_REQUIRE_MODEL;
+  const explicit = explicitModelSelection(settings, env);
+  if (explicit !== undefined) {
+    next.DSH_PROVIDER = explicit.profile.provider;
+    next.DSH_MODEL = explicit.profile.model;
+    if (explicit.profile.endpoint !== undefined) next.GPS_MODEL_ENDPOINT = explicit.profile.endpoint;
+    else delete next.GPS_MODEL_ENDPOINT;
+    if (explicit.profile.apiKey !== undefined) next.GPS_MODEL_API_KEY = explicit.profile.apiKey;
+    else delete next.GPS_MODEL_API_KEY;
+  } else if (settings.activeModelId?.startsWith("dsh:default")) {
+    // The user explicitly chose the harness's own default: drop any launch-env
+    // override so the adapter asks dsh, not the ambient pair.
     delete next.DSH_PROVIDER;
     delete next.DSH_MODEL;
     delete next.GPS_MODEL_ENDPOINT;
     delete next.GPS_MODEL_API_KEY;
   }
+  // Otherwise the ambient launch env (DSH_PROVIDER/DSH_MODEL, GPS_MODEL_*) is
+  // the effective selection. With none, the adapter reads dsh's own default.
   // The full enabled catalog rides the dsh binding; the dsh adapter filters it
   // to the active Project and passes only that slice to its child. The name
   // contains SECRET so the harness's subprocess scrub keeps it out of ordinary

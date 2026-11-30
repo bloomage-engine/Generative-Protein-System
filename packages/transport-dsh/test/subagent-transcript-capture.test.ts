@@ -125,7 +125,7 @@ test("a subagent.finished notification captures the child's transcript into the 
       bindingDshHome: home,
     });
     await adapter.init({
-      binding: { runtime: "dsh", config: {} },
+      binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } },
       recordStore: store,
       workspace: { toAgentPath: () => CHILD_CWD, root: CHILD_CWD } as never,
     });
@@ -173,7 +173,7 @@ test("a subagent.finished notification captures the child's transcript into the 
         bindingDshHome: home,
       });
       await restarted.init({
-        binding: { runtime: "dsh", config: {} },
+        binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } },
         recordStore: store,
         workspace: { toAgentPath: () => CHILD_CWD, root: CHILD_CWD } as never,
       });

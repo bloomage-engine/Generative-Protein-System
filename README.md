@@ -40,10 +40,11 @@ MODEL_NAME=deepseek-v4-flash
 MODEL_API_KEY=sk-...
 ```
 
-`Settings → Model` lists every available model — dsh configuration, the `.env`
-model, and models added in the workbench — and lets the user select one. A
-selected model applies to the next turn automatically; wait for active runs to
-finish before switching.
+`Settings → Model` lists the model dsh currently resolves on its own (read
+from dsh's own configuration, so no duplicate setup is needed), the optional
+`.env` model, and models added in the workbench, and lets the user select one.
+A selected model applies to the next turn automatically; wait for active runs
+to finish before switching.
 
 Start the service and web app in separate terminals:
 
@@ -52,7 +53,7 @@ npm start -w @gps/transport-service
 npm start -w @gps/web
 ```
 
-Open <http://127.0.0.1:3000>. If no model is configured yet, open
+Open <http://127.0.0.1:3000>. If dsh has no model configured yet, open
 **Settings → Model** and add or select one.
 
 Natural-language structure analysis also requires the

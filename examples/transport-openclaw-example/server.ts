@@ -14,11 +14,13 @@ import "dotenv/config";
  *   GET  /api/transport/commands  runtime command catalog for the slash menu
  *   GET  /api/transport/watch  standing watch (remote replies from the gateway)
  */
-import { OpenClawRuntimeAdapter } from "@gps/transport-openclaw";
+import { OpenClawRuntimeAdapter, runtimePlugins } from "@gps/transport-openclaw";
 import { createTransportService } from "@gps/transport-service";
 
 const adapter = new OpenClawRuntimeAdapter();
-const app = await createTransportService({ adapters: [adapter] });
+// The service's production default loads dsh only; this example registers its
+// own plugin so the compat path builds the adapter's gateway binding.
+const app = await createTransportService({ adapters: [adapter], plugins: runtimePlugins });
 
 const port = Number(process.env.PORT ?? 3200);
 await app.listen({ port, host: "127.0.0.1" });

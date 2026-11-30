@@ -54,7 +54,7 @@ async function launchedCwd(workspace?: Workspace): Promise<string> {
     transcriptDir: TRANSCRIPT_DIR,
   });
   await adapter.init({
-    binding: { runtime: "dsh", config: {} },
+    binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } },
     recordStore: noRecordStore,
     ...(workspace === undefined ? {} : { workspace }),
   });

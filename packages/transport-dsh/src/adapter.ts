@@ -24,7 +24,12 @@ import {
 import type { SessionEvent } from "@deepseek-ai/dsh-session";
 import type { HarnessNotification } from "@deepseek-ai/dsh-sdk-client";
 import { createDshTurnClient, type DshClientLaunchOptions, type DshTurnClient } from "./client.js";
-import { DSH_CAPABILITIES, parseDshBinding, type DshBinding } from "./binding.js";
+import {
+  DSH_CAPABILITIES,
+  DSH_DEFAULT_PROFILE,
+  parseDshBinding,
+  type DshBinding,
+} from "./binding.js";
 import {
   DSH_COMMAND_DESCRIPTORS,
   DSH_HARNESS_FALLBACK_DESCRIPTORS,
@@ -45,7 +50,11 @@ import {
 } from "./bridge.js";
 import { createDshBehavior, type DshBehavior } from "./behavior.js";
 import { applyRouteSettings } from "./route-settings.js";
-import { resolveModelSelection } from "./model-route.js";
+import {
+  readHarnessDefaultModel,
+  type HarnessModelProbeOptions,
+  type HarnessModelProbeResult,
+} from "./harness-model.js";
 import { MCP_CONFIG_ENV, dshMcpConfigs, writeMcpPatch } from "./mcp-patch.js";
 import { readChildTranscript } from "./child-transcript.js";
 import {
@@ -58,10 +67,6 @@ import {
   type ProjectSkillInstall,
 } from "./skills.js";
 import { RESTORED_WIRE_PREFIX, SubagentRegistry } from "./subagents.js";
-
-const DEFAULT_PROVIDER = "deepseek-official";
-const DEFAULT_MODEL = "deepseek-v4-flash";
-const DEFAULT_PROFILE = "sdk";
 
 /** Freshness window for the cached HARNESS command catalog (`listCommands`). */
 const COMMAND_CATALOG_TTL_MS = 60_000;
@@ -135,6 +140,10 @@ export interface DshRuntimeAdapterOptions {
   now?: () => string;
   /** Test seam: the harness home (`dshHome`) for child-session transcript reads. */
   bindingDshHome?: string;
+  /** Test seam: resolve the harness's own default model (defaults to the real probe). */
+  readDefaultModel?: (
+    options: HarnessModelProbeOptions,
+  ) => Promise<HarnessModelProbeResult>;
 }
 
 /**
@@ -182,8 +191,12 @@ export class DshRuntimeAdapter implements RuntimeAdapter {
    * every turn of THIS child on the same harness conversation.
    */
   private harnessSessions = new Map<string, string>();
-  private provider = DEFAULT_PROVIDER;
-  private model = DEFAULT_MODEL;
+  /** Resolved at `init`; `/status` says so until then. */
+  private provider = "unresolved";
+  private model = "unresolved";
+  private readonly readDefaultModel: (
+    options: HarnessModelProbeOptions,
+  ) => Promise<HarnessModelProbeResult>;
   private readonly bridgePluginPath: string;
   private readonly projectPluginPath: string;
   private readonly cronPluginPath: string;
@@ -231,6 +244,7 @@ export class DshRuntimeAdapter implements RuntimeAdapter {
       options.worktreePluginPath ?? fileURLToPath(new URL("./worktree-plugin.js", import.meta.url));
     this.bridgeDir = options.bridgeDir ?? join(tmpdir(), "gps", "dsh-bridge");
     this.createBridge = options.createBridge ?? createCommandBridge;
+    this.readDefaultModel = options.readDefaultModel ?? readHarnessDefaultModel;
     this.subagentRegistry = new SubagentRegistry(
       (harnessId) => this.sessionKeyForHarnessId(harnessId),
       options.now,
@@ -276,12 +290,7 @@ export class DshRuntimeAdapter implements RuntimeAdapter {
     // The binding is the launch surface; process.env is a single-user fallback
     // for keys the binding leaves unset.
     const env = (key: string): string | undefined => process.env[key];
-    if (binding.requireModel === true) {
-      throw new Error(
-        "No model configured. Choose one in Settings → Model or set MODEL_PROVIDER / MODEL_NAME in .env.",
-      );
-    }
-    const profile = binding.profile ?? env("DSH_PROFILE") ?? DEFAULT_PROFILE;
+    const profile = binding.profile ?? env("DSH_PROFILE") ?? DSH_DEFAULT_PROFILE;
     const dshHome = binding.home ?? env("DSH_HOME");
     // The agent's working directory MUST be the active Project's workspace —
     // the SAME place the Files browser lists (composition's
@@ -307,21 +316,35 @@ export class DshRuntimeAdapter implements RuntimeAdapter {
     // child-transcript reads: an explicit binding/env home wins, then the
     // constructor seam (tests), then the harness default directory.
     this.dshHome = dshHome ?? this.dshHome ?? join(homedir(), ".dsh");
-    // Do not impose a project-owned provider: an explicit binding/env pair wins,
-    // then the harness's own agent-default-model, then a single configured
-    // llm-pi-ai route. The built-in DeepSeek route is only a last resort.
-    const selection = await resolveModelSelection({
-      dshHome: this.dshHome,
-      provider: binding.provider ?? env("DSH_PROVIDER"),
-      model: binding.model ?? env("DSH_MODEL"),
-    });
-    const provider = selection?.provider ?? DEFAULT_PROVIDER;
-    const model = selection?.model ?? DEFAULT_MODEL;
-    if (!selection) {
-      console.warn(
-        `[dsh] no model route configured; falling back to ${DEFAULT_PROVIDER}/${DEFAULT_MODEL}. ` +
-          `Choose a model in Settings -> Model or add agent-default-model to ${this.dshHome}/settings.yaml.`,
-      );
+    // Provider/model is a LAUNCH fact, and dsh owns its default. An explicit
+    // binding pair (the service's selected profile or .env) wins; otherwise ask
+    // the harness (settings.yaml -> composed profiles). There is deliberately
+    // no built-in provider fallback: a hardcoded DeepSeek pair would silently
+    // override whatever the user configured in dsh.
+    let provider = binding.provider;
+    let model = binding.model;
+    if (provider === undefined || model === undefined) {
+      if (provider !== undefined || model !== undefined) {
+        console.warn("[dsh] ignoring a partial provider/model binding pair");
+      }
+      const probe = await this.readDefaultModel({
+        home: this.dshHome,
+        profile,
+        env: process.env,
+      });
+      if (probe.selection === undefined) {
+        const detail =
+          probe.diagnostics.length > 0
+            ? probe.diagnostics.join("; ")
+            : "no default model was reported";
+        throw new Error(
+          `dsh has no effective model: ${detail}. Choose a model in Settings → Model, ` +
+            `set MODEL_PROVIDER / MODEL_NAME in .env, or configure agent-default-model in ` +
+            `${this.dshHome}/settings.yaml.`,
+        );
+      }
+      provider = probe.selection.provider;
+      model = probe.selection.model;
     }
     const maxTokens = binding.maxTokens;
     // The session transcript's durable home is the record store (bound above),

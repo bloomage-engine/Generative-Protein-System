@@ -44,7 +44,7 @@ async function mountedPatches(opts: {
     worktreePluginPath: "/opt/ss/worktree-plugin.js",
   });
   await adapter.init({
-    binding: { runtime: "dsh", config: {} },
+    binding: { runtime: "dsh", config: { provider: "deepseek-official", model: "deepseek-v4-flash" } },
     recordStore: noRecordStore,
     ...(opts.project ? { project: opts.project } : {}),
     ...(opts.worktree ? { worktree: opts.worktree } : {}),

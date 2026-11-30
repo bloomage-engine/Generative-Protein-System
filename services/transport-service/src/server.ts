@@ -23,6 +23,7 @@ import type {
   FileContent,
   FileStat,
   Principal,
+  RuntimeDefaultModel,
   SessionState,
   TransportCommand,
 } from "@gps/transport";
@@ -53,6 +54,7 @@ import {
   UnsupportedStructureFormatError,
 } from "./interactions.js";
 import {
+  launchFingerprint,
   loadSettings,
   mergeSettings,
   parseSettingsPatch,
@@ -134,6 +136,23 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
   });
   const defaultProjectId = backend.recordDefaults?.projectId ?? DEFAULT_RECORD_DEFAULTS.projectId;
   const settingsPath = backend.settingsPath ?? resolveSettingsPath(process.env);
+  /**
+   * The active runtime's own effective model. A probe failure is a DIAGNOSTIC,
+   * not a settings failure: the rest of the dialog still loads, and the Model
+   * tab explains why no runtime row is shown.
+   */
+  const runtimeModel = async (): Promise<RuntimeDefaultModel | undefined> => {
+    if (backend.defaultModel === undefined) return undefined;
+    try {
+      return await backend.defaultModel();
+    } catch (err) {
+      return {
+        diagnostics: [
+          `the runtime model probe failed: ${err instanceof Error ? err.message : String(err)}`,
+        ],
+      };
+    }
+  };
   /** Which Project each request is serving — and its adapter + Project Workspace. */
   const scope = createProjectScopes({
     environments: backend.environments,
@@ -165,7 +184,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
 
   // -- Deployment settings ---------------------------------------------------
   app.get("/api/settings", async () =>
-    viewOf(await loadSettings(settingsPath), settingsPath, process.env),
+    viewOf(await loadSettings(settingsPath), settingsPath, process.env, await runtimeModel()),
   );
 
   app.put("/api/settings", async (request, reply) => {
@@ -182,18 +201,22 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
     const current = await loadSettings(settingsPath);
     const next = mergeSettings(current, parsed.patch);
-    const nextCatalog = buildModelCatalog(next, process.env);
-    if (next.activeModelId !== undefined && !nextCatalog.models.some((profile) => profile.id === next.activeModelId)) {
-      return reply.code(400).send({ error: `activeModelId "${next.activeModelId}" does not name an available model` });
+    // Validate against THIS deployment's selectable sources. A runtime-owned id
+    // (`dsh:*`) is accepted without probing: the runtime resolves it at launch.
+    if (next.activeModelId !== undefined) {
+      const known =
+        next.activeModelId.startsWith("dsh:") ||
+        buildModelCatalog(next, process.env).models.some(
+          (profile) => profile.id === next.activeModelId,
+        );
+      if (!known) {
+        return reply.code(400).send({ error: `activeModelId "${next.activeModelId}" does not name an available model` });
+      }
     }
-    const before = buildModelCatalog(current, process.env).active;
-    const after = nextCatalog.active;
+    // Compare the launch effect, not the whole catalog: adding an unselected
+    // profile or editing a UI-only setting must not restart every dsh child.
     const modelChanged =
-      before?.source !== after?.source ||
-      before?.provider !== after?.provider ||
-      before?.model !== after?.model ||
-      before?.endpoint !== after?.endpoint ||
-      before?.apiKey !== after?.apiKey;
+      launchFingerprint(current, process.env) !== launchFingerprint(next, process.env);
     if (modelChanged && activeRuns.size > 0) {
       return reply.code(409).send({
         error:
@@ -213,7 +236,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
         console.error("[transport-service] releasing environments after a model change failed", err);
       }
     }
-    return viewOf(next, settingsPath, process.env);
+    return viewOf(next, settingsPath, process.env, await runtimeModel());
   });
 
   // -- Deployment MCP servers (docs/adr/0026) --------------------------------

@@ -43,6 +43,25 @@ export interface RuntimePlugin {
    * never learns a launch surface.
    */
   localBinding(env: Readonly<Record<string, string | undefined>>): RuntimeBinding;
+  /**
+   * Read the model this runtime resolves when the deployment selects none.
+   * Implementation-specific: dsh reads its own settings/profile composition.
+   * A runtime without an opinion omits this surface.
+   */
+  defaultModel?(env: Readonly<Record<string, string | undefined>>): Promise<RuntimeDefaultModel>;
+}
+
+/**
+ * The model a runtime will use when the deployment selects none. Read-only:
+ * the runtime owns its own default configuration, so the service asks rather
+ * than guessing (a hardcoded provider would silently override the user's dsh
+ * configuration).
+ */
+export interface RuntimeDefaultModel {
+  provider?: string;
+  model?: string;
+  /** Human-readable reasons no default could be resolved (rendered in Settings). */
+  diagnostics?: string[];
 }
 
 /**

@@ -30,6 +30,7 @@ import {
   type QuotaPolicy,
   type RecordStoreLike,
   type RuntimeCapabilities,
+  type RuntimeDefaultModel,
   type RuntimePlugin,
   type Workspace,
   type WorkspaceLimits,
@@ -61,6 +62,11 @@ export interface Backend {
   recordDefaults?: RecordDefaults;
   /** Declared traits of the selected runtime (drives `/approve`, UI hints). */
   capabilities?: RuntimeCapabilities;
+  /**
+   * The active runtime's own effective model (a read-only Settings source).
+   * Absent when the runtime has no opinion; the catalog then omits the row.
+   */
+  defaultModel?: () => Promise<RuntimeDefaultModel>;
   /** The deployment settings file the `/api/settings` routes read and write. */
   settingsPath?: string;
   /**
@@ -223,9 +229,6 @@ async function localBackend(
   }
 
   const settingsPath = env.GPS_SETTINGS_PATH ?? resolveSettingsPath(env);
-  const settings = await loadSettings(settingsPath);
-  const runtimeEnv = applySettingsToEnv(env, settings);
-  const binding = plugin.localBinding(runtimeEnv);
   // One authoritative store: the adapter persists Runs through the narrowed view
   // of it, and the service resolves Project/Session identity from it.
   const records = await localRecordStore(env);
@@ -255,6 +258,13 @@ async function localBackend(
   const environments = new LocalEnvironmentProvider({
     environmentFor: async (projectId, worktreeId) => {
       const workspace = localWorkspace(env, projectId, worktreeId);
+      // Build the launch binding from the CURRENT settings, not once at boot.
+      // A settings PUT releases this Project's cached environment; the next
+      // acquisition must see the new model (and the new MCP catalog), or the
+      // "applies to the next turn" promise is false. The read is one JSON file
+      // per environment build — environments are cached, not per request.
+      const settings = await loadSettings(settingsPath);
+      const binding = plugin.localBinding(applySettingsToEnv(env, settings));
       const adapter = plugin.factory.create(binding);
       // The record owns Project identity; the adapter gets a read-only copy so a
       // dsh child can render it into the Project Brief (docs/adr/0012). A
@@ -322,6 +332,9 @@ async function localBackend(
       quotaBytes: positiveInt(env.WORKSPACE_QUOTA_BYTES) ?? DEFAULT_QUOTA_BYTES,
     },
     capabilities: plugin.factory.capabilities,
+    ...(plugin.defaultModel === undefined
+      ? {}
+      : { defaultModel: () => plugin.defaultModel!(env) }),
     settingsPath,
   };
 }
