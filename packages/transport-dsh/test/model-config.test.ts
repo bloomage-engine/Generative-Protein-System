@@ -128,6 +128,49 @@ test("selecting a model writes agent-default-model", async () => {
   });
 });
 
+test("adding into an empty providers map survives add -> remove -> add again", async () => {
+  await withHome(async (home) => {
+    await writeFile(join(home, "settings.yaml"), "llm-pi-ai:\n  providers: {}\n");
+    const modelAdmin = admin(home);
+    const first = await modelAdmin.saveProvider({ provider: "openai", apiKey: "sk-one" });
+    assert.equal(first.providers.find((provider) => provider.id === "openai")?.configured, true);
+    let doc = await settings(home);
+    const providers = (doc["llm-pi-ai"] as Record<string, unknown>)["providers"] as Record<
+      string,
+      Record<string, unknown>
+    >;
+    assert.equal(providers["openai"]?.["apiKeyEnv"], "OPENAI_API_KEY");
+
+    await modelAdmin.removeProvider("openai");
+    doc = await settings(home);
+    assert.equal(
+      (doc["llm-pi-ai"] as Record<string, unknown> | undefined)?.["providers"],
+      undefined,
+      "the empty providers map is cleaned up",
+    );
+
+    const again = await modelAdmin.saveProvider({ provider: "openai", apiKey: "sk-two" });
+    assert.equal(again.providers.find((provider) => provider.id === "openai")?.apiKeyConfigured, true);
+  });
+});
+
+test("adding DeepSeek into an empty llm-deepseek section works", async () => {
+  await withHome(async (home) => {
+    await writeFile(join(home, "settings.yaml"), "llm-deepseek: {}\n");
+    const config = await admin(home).saveProvider({
+      provider: "deepseek-official",
+      apiKey: "sk-deepseek",
+    });
+    const deepseek = config.providers.find((provider) => provider.id === "deepseek-official");
+    assert.equal(deepseek?.apiKeyConfigured, true);
+    const doc = await settings(home);
+    assert.equal(
+      (doc["llm-deepseek"] as Record<string, unknown>)["apiKeyEnv"],
+      "DEEPSEEK_API_KEY",
+    );
+  });
+});
+
 test("removing a provider deletes its profile and managed credential", async () => {
   await withHome(async (home) => {
     const modelAdmin = admin(home);

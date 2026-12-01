@@ -47,7 +47,12 @@ function canWrite(request: FastifyRequest): boolean {
 
 function sendError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof RuntimeModelError) return reply.code(400).send({ error: err.message });
-  throw err;
+  // A file-system/YAML failure used to reach the client as Fastify's generic
+  // "Internal Server Error" (the detail lives in `message`, which the UI does
+  // not read). Relay the actual reason; it is a local deployment diagnostic.
+  const message = err instanceof Error ? err.message : String(err);
+  reply.log.error(err);
+  return reply.code(500).send({ error: message });
 }
 
 function parseProviderDraft(value: unknown): RuntimeProviderDraft | { error: string } {

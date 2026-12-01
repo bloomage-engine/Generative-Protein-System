@@ -19,7 +19,7 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { parse, parseDocument } from "yaml";
+import { isMap, parse, parseDocument, YAMLMap } from "yaml";
 import { withFileLock, writeFileAtomic } from "@deepseek-ai/dsh-atomic-write";
 import { supportedProtocols } from "@deepseek-ai/dsh-llm-pi-ai";
 import {
@@ -193,6 +193,24 @@ async function mutateYaml(file: string, mutate: (doc: MutableDocument) => void):
     },
     { waitMs: 5_000 },
   );
+}
+
+/**
+ * Make `path` addressable as a block map.
+ *
+ * The YAML library cannot write a child into a plain `{}` placeholder it just
+ * inserted (the failure is `Expected YAML collection at <key>`), and an empty
+ * flow map inherited from `providers: {}` also renders the whole subtree in
+ * flow style. Replacing an absent/null/empty node with a real block map keeps
+ * both the write and the rendered file well-formed.
+ */
+function ensureBlockMap(doc: MutableDocument, path: readonly string[]): void {
+  const node = doc.getIn(path, true);
+  if (node === undefined || node === null || !isMap(node) || node.items.length === 0) {
+    const map = new YAMLMap();
+    map.flow = false;
+    doc.setIn(path, map);
+  }
 }
 
 /** Write/remove one credential ref in dsh's own writable store. */
@@ -404,8 +422,10 @@ async function saveProvider(
   }
 
   await mutateYaml(settingsFile(env), (doc) => {
+    if (official) ensureBlockMap(doc, [DEEPSEEK_NS]);
+    else ensureBlockMap(doc, [PI_AI_NS, "providers"]);
     const root = official ? [DEEPSEEK_NS] : [PI_AI_NS, "providers", provider];
-    if (doc.getIn(root) === undefined) doc.setIn(root, {});
+    if (doc.getIn(root) === undefined) doc.setIn(root, doc.createNode({}));
     if (official) {
       if (draft.apiKey !== undefined) {
         if (draft.apiKey === null) doc.deleteIn([...root, "apiKeyEnv"]);
@@ -458,8 +478,19 @@ async function removeProvider(
       })();
   const ref = text(profile?.["apiKeyEnv"]) ?? (official ? DEEPSEEK_KEY : undefined);
   await mutateYaml(settingsFile(env), (doc) => {
-    if (official) doc.delete(DEEPSEEK_NS);
-    else doc.deleteIn([PI_AI_NS, "providers", provider]);
+    if (official) {
+      doc.delete(DEEPSEEK_NS);
+      return;
+    }
+    doc.deleteIn([PI_AI_NS, "providers", provider]);
+    // Never leave `providers: {}` behind: an empty flow map is the shape that
+    // used to make the next add fail (and it carries no information).
+    const remaining = doc.getIn([PI_AI_NS, "providers"], true);
+    if (isMap(remaining) && remaining.items.length === 0) {
+      doc.deleteIn([PI_AI_NS, "providers"]);
+      const pi = doc.getIn([PI_AI_NS], true);
+      if (isMap(pi) && pi.items.length === 0) doc.delete(PI_AI_NS);
+    }
   });
   // Only a page-derived ref is ours to remove; a shared/custom ref may still
   // serve another profile.

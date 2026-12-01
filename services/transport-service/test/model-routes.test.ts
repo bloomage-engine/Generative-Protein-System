@@ -224,6 +224,27 @@ test("a hosted researcher reads the catalog but cannot write it", async () => {
   );
 });
 
+test("an internal model-config failure relays its real message", async () => {
+  const failing: RuntimeModelAdmin = {
+    config: async () => config(),
+    saveProvider: async () => {
+      throw new Error("disk full");
+    },
+    removeProvider: async () => config(),
+    selectModel: async () => config(),
+    discoverModels: async () => [],
+  };
+  await withServer(failing, [], async (base) => {
+    const response = await fetch(`${base}/api/models/providers`, {
+      method: "POST",
+      headers: json,
+      body: JSON.stringify({ provider: "openai" }),
+    });
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), { error: "disk full" });
+  });
+});
+
 test("a runtime without a model surface explains that instead of 500ing", async () => {
   const records = createInMemoryRecordStore();
   const app = await createTransportService({ backend: backend(undefined, [], records) });
