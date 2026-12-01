@@ -16,6 +16,7 @@
  * harness release. File edits use dsh's own cross-process lock and atomic
  * replace, and preserve comments/unknown keys with a YAML document patch.
  */
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -43,15 +44,57 @@ const DEFAULT_MODEL_NS = "agent-default-model";
 const ROUTE_GRAMMAR = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const CREDENTIAL_GRAMMAR = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const DISCOVERY_TIMEOUT_MS = 10_000;
+const OPENCODE_SESSION_HEADER = "x-opencode-session";
+const OPENCODE_GO_BASE = "https://opencode.ai/zen/go/v1";
+const OPENCODE_ZEN_BASE = "https://opencode.ai/zen/v1";
+const OPENCODE_CACHE_TTL_MS = 60_000;
+const OPENCODE_FETCH_TIMEOUT_MS = 8_000;
 
 interface CatalogProvider {
   id: string;
   name: string;
 }
 
+interface CatalogModel extends RuntimeModelOption {
+  api?: string;
+  baseUrl?: string;
+}
+
 interface CatalogData {
   providers: CatalogProvider[];
-  models: Map<string, RuntimeModelOption[]>;
+  models: Map<string, CatalogModel[]>;
+}
+
+/** One model from OpenCode's own `/models` listing (the user's PLAN). */
+interface OpenCodePlanModel extends RuntimeModelOption {
+  contextWindow?: number;
+  maxTokens?: number;
+  input?: ("text" | "image")[];
+  /** Vendor prefix from `canonical_id` (`anthropic`, `deepseek`, `openai`, …). */
+  vendor?: string;
+}
+
+/** Vendors OpenCode Go serves over the OpenAI-compatible endpoint. */
+const OPENCODE_COMPLETIONS_VENDORS = new Set([
+  "openai",
+  "deepseek",
+  "x-ai",
+  "z-ai",
+  "moonshotai",
+  "qwen",
+  "alibaba",
+  "google",
+  "meta",
+  "meta-llama",
+  "mistralai",
+  "nvidia",
+  "cerebras",
+  "groq",
+]);
+
+interface OpenCodeProtocol {
+  api: string;
+  baseUrl: string;
 }
 
 let catalogPromise: Promise<CatalogData> | null = null;
@@ -87,14 +130,19 @@ function loadCatalog(): Promise<CatalogData> {
       id: provider.id,
       name: provider.name,
     }));
-    const models = new Map<string, RuntimeModelOption[]>();
+    const models = new Map<string, CatalogModel[]>();
     for (const provider of providers) {
       const entries = mod.getBuiltinModels(
         provider.id as Parameters<typeof mod.getBuiltinModels>[0],
       );
       models.set(
         provider.id,
-        entries.map((entry) => ({ id: entry.id, name: entry.name || entry.id })),
+        entries.map((entry) => ({
+          id: entry.id,
+          name: entry.name || entry.id,
+          ...(entry.api === undefined ? {} : { api: entry.api }),
+          ...(entry.baseUrl === undefined ? {} : { baseUrl: entry.baseUrl }),
+        })),
       );
     }
     return { providers, models };
@@ -213,6 +261,277 @@ function ensureBlockMap(doc: MutableDocument, path: readonly string[]): void {
   }
 }
 
+// -- OpenCode Go / Zen -------------------------------------------------------
+//
+// The shipped pi-ai catalog knows these providers, but two release facts are
+// only visible at request time:
+//
+// 1. every request must carry `x-opencode-session` (routing affinity);
+// 2. the endpoint's `/models` list is the user's PLAN, and it can be newer than
+//    the catalog (`deepseek-v4.1-flash` exists only on the endpoint).
+//
+// Read the plan list from the endpoint, expose it as the provider's models, and
+// rewrite the route's protocol/baseURL/model set when a model is selected so the
+// harness's handshake accepts a model the catalog does not ship.
+
+function isOpenCodeProvider(provider: string): boolean {
+  return provider === "opencode-go" || provider === "opencode";
+}
+
+function isOpenCodeBaseURL(url: string | undefined): boolean {
+  if (url === undefined) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === "opencode.ai" || host.endsWith(".opencode.ai");
+  } catch {
+    return false;
+  }
+}
+
+function openCodeListingBase(provider: string, configured?: string): string {
+  if (provider === "opencode-go") return OPENCODE_GO_BASE;
+  if (provider === "opencode") return OPENCODE_ZEN_BASE;
+  const base = configured?.replace(/\/+$/, "");
+  if (base !== undefined && base.includes("opencode.ai/zen/go")) return OPENCODE_GO_BASE;
+  if (base !== undefined && base.includes("opencode.ai/zen")) return OPENCODE_ZEN_BASE;
+  return base ?? OPENCODE_ZEN_BASE;
+}
+
+function openCodeSessionId(profile: Record<string, unknown> | undefined): string {
+  const headers = record(profile?.["headers"]) ? profile["headers"] : undefined;
+  return text(headers?.[OPENCODE_SESSION_HEADER]) ?? randomUUID();
+}
+
+function openCodePlanCacheKey(
+  home: string,
+  provider: string,
+  base: string,
+  ref: string | undefined,
+): string {
+  return `${home}|${provider}|${base}|${ref ?? ""}`;
+}
+
+const openCodePlanCache = new Map<string, { at: number; models: OpenCodePlanModel[] }>();
+
+function clearOpenCodePlanCache(provider?: string): void {
+  if (provider === undefined) {
+    openCodePlanCache.clear();
+    return;
+  }
+  for (const key of [...openCodePlanCache.keys()]) {
+    if (key.includes(`|${provider}|`)) openCodePlanCache.delete(key);
+  }
+}
+
+function openCodeModelInput(value: unknown): ("text" | "image")[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const input: ("text" | "image")[] = [];
+  if (value.some((entry) => typeof entry === "string" && (entry === "text" || entry.startsWith("text/")))) {
+    input.push("text");
+  }
+  if (value.some((entry) => typeof entry === "string" && entry.startsWith("image/"))) {
+    input.push("image");
+  }
+  return input.length > 0 ? input : undefined;
+}
+
+async function fetchOpenCodePlanModelsOnce(input: {
+  provider: string;
+  baseURL?: string;
+  apiKey: string;
+  sessionId: string;
+}): Promise<OpenCodePlanModel[]> {
+  const base = openCodeListingBase(input.provider, input.baseURL).replace(/\/+$/, "");
+  const url = `${base}/models`;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      headers: {
+        accept: "application/json",
+        authorization: `Bearer ${input.apiKey}`,
+        [OPENCODE_SESSION_HEADER]: input.sessionId,
+      },
+      signal: AbortSignal.timeout(OPENCODE_FETCH_TIMEOUT_MS),
+    });
+  } catch (err) {
+    throw new RuntimeModelError(`cannot reach ${url}: ${message(err)}`);
+  }
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => "")).trim().slice(0, 300);
+    throw new RuntimeModelError(
+      `model listing failed: HTTP ${response.status}${detail === "" ? "" : `: ${detail}`}`,
+    );
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch (err) {
+    throw new RuntimeModelError(`model listing is not JSON: ${message(err)}`);
+  }
+  const entries = Array.isArray(body)
+    ? body
+    : record(body) && Array.isArray(body["data"])
+      ? body["data"]
+      : record(body) && Array.isArray(body["models"])
+        ? body["models"]
+        : [];
+  const models: OpenCodePlanModel[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    if (!record(entry)) continue;
+    const id = text(entry["id"]);
+    if (id === undefined || seen.has(id)) continue;
+    const type = text(entry["type"]);
+    if (type !== undefined && type !== "chat") continue;
+    seen.add(id);
+    const limit = record(entry["limit"]) ? entry["limit"] : undefined;
+    const contextWindow =
+      limit !== undefined &&
+      typeof limit["context"] === "number" &&
+      Number.isFinite(limit["context"]) &&
+      limit["context"] > 0
+        ? Math.trunc(limit["context"])
+        : undefined;
+    const maxTokens =
+      limit !== undefined &&
+      typeof limit["output"] === "number" &&
+      Number.isFinite(limit["output"]) &&
+      limit["output"] > 0
+        ? Math.trunc(limit["output"])
+        : undefined;
+    const modalities = record(entry["modalities"]) ? entry["modalities"] : undefined;
+    const input = openCodeModelInput(modalities?.["input"]);
+    const canonical = text(entry["canonical_id"]);
+    const vendor = canonical?.includes("/") ? canonical.split("/")[0]!.toLowerCase() : undefined;
+    models.push({
+      id,
+      name: text(entry["name"]) ?? id,
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+      ...(maxTokens === undefined ? {} : { maxTokens }),
+      ...(input === undefined ? {} : { input }),
+      ...(vendor === undefined || vendor === "" ? {} : { vendor }),
+    });
+  }
+  if (models.length === 0) throw new RuntimeModelError("the provider returned no models");
+  return models;
+}
+
+/**
+ * The OpenCode edge is occasionally unreachable for a single attempt; a short
+ * retry keeps a transient ETIMEDOUT from emptying the model list. A failed read
+ * still falls back to the last successful cache in {@link resolveOpenCodePlanModels}.
+ */
+async function fetchOpenCodePlanModels(input: {
+  provider: string;
+  baseURL?: string;
+  apiKey: string;
+  sessionId: string;
+}): Promise<OpenCodePlanModel[]> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await fetchOpenCodePlanModelsOnce(input);
+    } catch (err) {
+      lastError = err;
+      if (attempt === 0) await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new RuntimeModelError(String(lastError));
+}
+
+async function resolveOpenCodePlanModels(
+  env: Readonly<Record<string, string | undefined>>,
+  provider: string,
+  profile: Record<string, unknown> | undefined,
+  refs: ReadonlyMap<string, string>,
+): Promise<OpenCodePlanModel[]> {
+  const ref = text(profile?.["apiKeyEnv"]);
+  const apiKey = ref === undefined ? undefined : (refs.get(ref) ?? text(env[ref]));
+  if (apiKey === undefined) {
+    throw new RuntimeModelError(`${provider} needs an API key before its models can be listed`);
+  }
+  const base = openCodeListingBase(provider, text(profile?.["baseURL"]));
+  const cacheKey = openCodePlanCacheKey(dshHome(env), provider, base, ref);
+  const cached = openCodePlanCache.get(cacheKey);
+  if (cached !== undefined && Date.now() - cached.at < OPENCODE_CACHE_TTL_MS) {
+    return cached.models;
+  }
+  try {
+    const models = await fetchOpenCodePlanModels({
+      provider,
+      ...(text(profile?.["baseURL"]) === undefined ? {} : { baseURL: text(profile?.["baseURL"]) }),
+      apiKey,
+      sessionId: openCodeSessionId(profile),
+    });
+    openCodePlanCache.set(cacheKey, { at: Date.now(), models });
+    return models;
+  } catch (err) {
+    // A transient outage must not hide the user's plan after one good read.
+    if (cached !== undefined) return cached.models;
+    throw err;
+  }
+}
+
+function resolveOpenCodeProtocol(
+  provider: string,
+  model: OpenCodePlanModel,
+  catalog: CatalogData,
+  fallbackBase: string,
+): OpenCodeProtocol {
+  const candidates = catalog.models.get(provider) ?? [];
+  const exact = candidates.find((entry) => entry.id === model.id);
+  if (exact?.api !== undefined) {
+    return { api: exact.api, baseUrl: exact.baseUrl ?? fallbackBase };
+  }
+  // A version bump (`deepseek-v4.1` vs `deepseek-v4`) is still the same vendor
+  // family; the shipped entry's protocol/endpoint is the best available fact.
+  let best: CatalogModel | undefined;
+  let bestLength = 0;
+  const lower = model.id.toLowerCase();
+  for (const candidate of candidates) {
+    const other = candidate.id.toLowerCase();
+    let length = 0;
+    while (length < lower.length && length < other.length && lower[length] === other[length]) {
+      length += 1;
+    }
+    if (length >= 4 && length > bestLength) {
+      best = candidate;
+      bestLength = length;
+    }
+  }
+  if (best?.api !== undefined) {
+    return { api: best.api, baseUrl: best.baseUrl ?? fallbackBase };
+  }
+  if (model.vendor === "anthropic") {
+    const base = fallbackBase.replace(/\/+$/, "");
+    return {
+      api: "anthropic-messages",
+      baseUrl: base.endsWith("/v1") ? base.slice(0, -3) : base,
+    };
+  }
+  if (model.vendor !== undefined && OPENCODE_COMPLETIONS_VENDORS.has(model.vendor)) {
+    return { api: "openai-completions", baseUrl: fallbackBase };
+  }
+  return { api: "openai-completions", baseUrl: fallbackBase };
+}
+
+function openCodeProfileModel(model: OpenCodePlanModel): Record<string, unknown> {
+  return {
+    id: model.id,
+    ...(model.name === model.id ? {} : { name: model.name }),
+    ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
+    ...(model.maxTokens === undefined ? {} : { maxTokens: model.maxTokens }),
+    ...(model.input === undefined ? {} : { input: model.input }),
+  };
+}
+
+function ensureOpenCodeSessionHeader(doc: MutableDocument, root: readonly string[]): void {
+  ensureBlockMap(doc, [...root, "headers"]);
+  if (doc.getIn([...root, "headers", OPENCODE_SESSION_HEADER]) === undefined) {
+    doc.setIn([...root, "headers", OPENCODE_SESSION_HEADER], randomUUID());
+  }
+}
+
 /** Write/remove one credential ref in dsh's own writable store. */
 async function setCredential(
   env: Readonly<Record<string, string | undefined>>,
@@ -262,6 +581,8 @@ async function buildConfig(
   const piSection = record(settings[PI_AI_NS]) ? settings[PI_AI_NS] : undefined;
   const profiles = record(piSection?.["providers"]) ? (piSection!["providers"] as Record<string, unknown>) : {};
 
+  const diagnostics: string[] = [];
+  const openCodePlan = new Map<string, OpenCodePlanModel[]>();
   const providers: RuntimeModelProvider[] = [
     officialProvider(settings, catalog, refs, env),
   ];
@@ -272,6 +593,16 @@ async function buildConfig(
       : undefined;
     const ref = text(profile?.["apiKeyEnv"]);
     const baseURL = text(profile?.["baseURL"]);
+    let models = profile === undefined ? [] : profileModels(profile, catalog, provider.id);
+    if (profile !== undefined && isOpenCodeProvider(provider.id)) {
+      try {
+        const plan = await resolveOpenCodePlanModels(env, provider.id, profile, refs);
+        openCodePlan.set(provider.id, plan);
+        models = plan;
+      } catch (err) {
+        diagnostics.push(`${provider.name} model list unavailable: ${message(err)}`);
+      }
+    }
     providers.push({
       id: provider.id,
       // The pi-ai catalog also ships a `deepseek` route; keep its name distinct
@@ -295,7 +626,7 @@ async function buildConfig(
       // Only a configured route ships its model list; the add form fetches a
       // dormant provider's catalog on demand (`discoverModels`), so the initial
       // Settings payload stays small instead of carrying all ~40 catalogs.
-      models: profile === undefined ? [] : profileModels(profile, catalog, provider.id),
+      models,
     });
   }
   for (const [provider, raw] of Object.entries(profiles)) {
@@ -331,10 +662,21 @@ async function buildConfig(
     probe.selection === undefined
       ? undefined
       : { provider: probe.selection.provider, model: probe.selection.model };
-  const diagnostics = [...probe.diagnostics];
+  diagnostics.unshift(...probe.diagnostics);
   if (error !== undefined) diagnostics.push(error);
-  if (active !== undefined && !providers.some((provider) => provider.id === active.provider)) {
-    diagnostics.push(`active model provider "${active.provider}" has no configuration`);
+  if (active !== undefined) {
+    if (!providers.some((provider) => provider.id === active.provider)) {
+      diagnostics.push(`active model provider "${active.provider}" has no configuration`);
+    }
+    const plan = openCodePlan.get(active.provider);
+    if (plan !== undefined && !plan.some((model) => model.id === active.model)) {
+      diagnostics.push(
+        `active model "${active.provider}/${active.model}" is not offered by the provider; choose one of: ${plan
+          .slice(0, 8)
+          .map((model) => model.id)
+          .join(", ")}`,
+      );
+    }
   }
   return {
     providers,
@@ -411,6 +753,9 @@ async function saveProvider(
     }
   }
 
+  const opencode =
+    isOpenCodeProvider(provider) ||
+    isOpenCodeBaseURL(baseURL === null ? undefined : (baseURL ?? text(existing?.["baseURL"])));
   const existingRef = text(existing?.["apiKeyEnv"]);
   const keyRef = existingRef ?? (official ? DEEPSEEK_KEY : deriveKeyRef(provider));
   if (draft.apiKey !== undefined) {
@@ -457,7 +802,9 @@ async function saveProvider(
     } else if (Array.isArray(models) && models.length > 0) {
       doc.setIn([...root, "models"], models.map((id) => ({ id })));
     }
+    if (opencode) ensureOpenCodeSessionHeader(doc, root);
   });
+  if (opencode) clearOpenCodePlanCache(provider);
   return buildConfig(env);
 }
 
@@ -477,6 +824,7 @@ async function removeProvider(
         return record(providers?.[provider]) ? (providers![provider] as Record<string, unknown>) : undefined;
       })();
   const ref = text(profile?.["apiKeyEnv"]) ?? (official ? DEEPSEEK_KEY : undefined);
+  clearOpenCodePlanCache(provider);
   await mutateYaml(settingsFile(env), (doc) => {
     if (official) {
       doc.delete(DEEPSEEK_NS);
@@ -517,6 +865,74 @@ async function selectModel(
   const provider = requireRoute(selection.provider);
   const model = selection.model.trim();
   if (model === "") throw new RuntimeModelError("model is required");
+
+  // OpenCode Go/Zen's shipped catalog can lag the user's plan. A selected model
+  // that the catalog does not ship must be materialized in the profile (with the
+  // route's protocol/baseURL) or the harness handshake refuses it.
+  if (isOpenCodeProvider(provider)) {
+    const catalog = await loadCatalog();
+    const { value: settings } = await readYaml(settingsFile(env));
+    const pi = record(settings[PI_AI_NS]) ? (settings[PI_AI_NS] as Record<string, unknown>) : undefined;
+    const providers = record(pi?.["providers"])
+      ? (pi!["providers"] as Record<string, unknown>)
+      : {};
+    const profile = record(providers[provider])
+      ? (providers[provider] as Record<string, unknown>)
+      : undefined;
+    const refs = await readCredentials(env);
+    let plan: OpenCodePlanModel[];
+    try {
+      plan = await resolveOpenCodePlanModels(env, provider, profile, refs);
+    } catch (err) {
+      // An auth refusal is not a transient outage; the user must fix the key.
+      if (
+        err instanceof RuntimeModelError &&
+        (/needs an API key/.test(err.message) || /HTTP 40[13]/.test(err.message))
+      ) {
+        throw err;
+      }
+      // Best effort during an outage: the profile/catalog still describes the
+      // route, and the user is selecting a model the UI already offered.
+      plan = profile === undefined ? [] : (profileModels(profile, catalog, provider) as OpenCodePlanModel[]);
+      if (plan.length === 0) plan = catalog.models.get(provider) ?? [];
+      if (!plan.some((entry) => entry.id === model)) plan = [...plan, { id: model, name: model }];
+    }
+    const selected = plan.find((entry) => entry.id === model);
+    if (selected === undefined) {
+      throw new RuntimeModelError(
+        `model "${model}" isn't offered by ${provider}; choose one of: ${plan
+          .slice(0, 10)
+          .map((entry) => entry.id)
+          .join(", ")}`,
+      );
+    }
+    const fallbackBase = openCodeListingBase(provider, text(profile?.["baseURL"]));
+    const protocol = resolveOpenCodeProtocol(provider, selected, catalog, fallbackBase);
+    const group = plan
+      .map((entry) => ({
+        entry,
+        protocol: resolveOpenCodeProtocol(provider, entry, catalog, fallbackBase),
+      }))
+      .filter(
+        (item) =>
+          item.protocol.api === protocol.api && item.protocol.baseUrl === protocol.baseUrl,
+      )
+      .map((item) => openCodeProfileModel(item.entry));
+    if (!group.some((entry) => entry["id"] === model)) group.push(openCodeProfileModel(selected));
+
+    await mutateYaml(settingsFile(env), (doc) => {
+      ensureBlockMap(doc, [PI_AI_NS, "providers"]);
+      const root = [PI_AI_NS, "providers", provider];
+      if (doc.getIn(root) === undefined) doc.setIn(root, doc.createNode({}));
+      doc.setIn([...root, "api"], protocol.api);
+      doc.setIn([...root, "baseURL"], protocol.baseUrl);
+      doc.setIn([...root, "models"], group);
+      ensureOpenCodeSessionHeader(doc, root);
+      doc.setIn([DEFAULT_MODEL_NS], { provider, model });
+    });
+    return buildConfig(env);
+  }
+
   await mutateYaml(settingsFile(env), (doc) => {
     doc.setIn([DEFAULT_MODEL_NS], { provider, model });
   });
@@ -535,11 +951,10 @@ async function discoverModels(
   const catalog = await loadCatalog();
   const provider = text(request.provider);
   if (provider === DEEPSEEK_PROVIDER) return catalog.models.get("deepseek") ?? [];
-  if (provider !== undefined && catalog.models.has(provider)) {
-    return catalog.models.get(provider) ?? [];
-  }
+
   let baseURL = text(request.baseURL);
   let apiKey = text(request.apiKey);
+  let profile: Record<string, unknown> | undefined;
   if (provider !== undefined) {
     // Editing an existing route: fall back to its stored endpoint and
     // credential (the form's key field is blank unless the user replaces it).
@@ -548,7 +963,7 @@ async function discoverModels(
     const providers = record(pi?.["providers"])
       ? (pi!["providers"] as Record<string, unknown>)
       : {};
-    const profile = record(providers[provider])
+    profile = record(providers[provider])
       ? (providers[provider] as Record<string, unknown>)
       : undefined;
     baseURL ??= text(profile?.["baseURL"]);
@@ -559,6 +974,24 @@ async function discoverModels(
         apiKey = refs.get(ref) ?? text(env[ref]);
       }
     }
+  }
+
+  // OpenCode's own listing is the user's plan, not the shipped catalog. Without
+  // a key the add form still gets the catalog as a preview.
+  if (
+    ((provider !== undefined && isOpenCodeProvider(provider)) || isOpenCodeBaseURL(baseURL)) &&
+    apiKey !== undefined
+  ) {
+    return await fetchOpenCodePlanModels({
+      provider: provider ?? "custom",
+      ...(baseURL === undefined ? {} : { baseURL }),
+      apiKey,
+      sessionId: openCodeSessionId(profile),
+    });
+  }
+
+  if (provider !== undefined && catalog.models.has(provider)) {
+    return catalog.models.get(provider) ?? [];
   }
   if (baseURL === undefined) {
     throw new RuntimeModelError("a custom provider needs a baseURL before its models can be discovered");

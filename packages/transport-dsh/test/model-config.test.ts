@@ -185,6 +185,169 @@ test("removing a provider deletes its profile and managed credential", async () 
   });
 });
 
+test("OpenCode Go reads its plan, adds the session header, and materializes a new model", async () => {
+  await withHome(async (home) => {
+    await writeFile(
+      join(home, "settings.yaml"),
+      [
+        "agent-default-model:",
+        "  provider: opencode-go",
+        "  model: deepseek-v4-flash",
+        "llm-pi-ai:",
+        "  providers:",
+        "    opencode-go:",
+        "      apiKeyEnv: OPENCODE_GO_API_KEY",
+        "",
+      ].join("\n"),
+    );
+    await writeFile(
+      join(home, ".credentials.yaml"),
+      "version: 1\nrefs:\n  OPENCODE_GO_API_KEY: sk-test\n",
+    );
+    const original = globalThis.fetch;
+    let seenURL: string | undefined;
+    let seenHeaders: Headers | undefined;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      seenURL = String(input);
+      seenHeaders = new Headers(init?.headers);
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: "deepseek-v4.1-flash",
+              name: "DeepSeek V4.1 Flash 1017",
+              limit: { context: 1000000, output: 384000 },
+              modalities: { input: ["text", "image/png"] },
+            },
+            {
+              id: "minimax-m3",
+              name: "MiniMax-M3",
+              limit: { context: 200000, output: 16384 },
+              modalities: { input: ["text"] },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+    try {
+      const modelAdmin = admin(home);
+      const before = await modelAdmin.config();
+      const opencode = before.providers.find((provider) => provider.id === "opencode-go");
+      assert.deepEqual(
+        opencode?.models.map((model) => model.id),
+        ["deepseek-v4.1-flash", "minimax-m3"],
+      );
+      assert.equal(seenURL, "https://opencode.ai/zen/go/v1/models");
+      assert.ok((seenHeaders?.get("x-opencode-session") ?? "").length > 0);
+      assert.ok(
+        before.diagnostics.some((line) => /deepseek-v4-flash.* not offered/.test(line)),
+        "the stale active model is reported",
+      );
+
+      const discovered = await modelAdmin.discoverModels({ provider: "opencode-go" });
+      assert.deepEqual(
+        discovered.map((model) => model.id),
+        ["deepseek-v4.1-flash", "minimax-m3"],
+      );
+
+      await modelAdmin.saveProvider({ provider: "opencode-go", apiKey: "sk-test" });
+      const saved = await settings(home);
+      const savedProfile = ((saved["llm-pi-ai"] as Record<string, unknown>)["providers"] as Record<
+        string,
+        Record<string, unknown>
+      >)["opencode-go"]!;
+      const sessionId = (savedProfile["headers"] as Record<string, string>)["x-opencode-session"];
+      assert.ok(typeof sessionId === "string" && sessionId.length > 0);
+
+      const selected = await modelAdmin.selectModel({
+        provider: "opencode-go",
+        model: "deepseek-v4.1-flash",
+      });
+      assert.deepEqual(selected.active, {
+        provider: "opencode-go",
+        model: "deepseek-v4.1-flash",
+      });
+      assert.deepEqual(selected.diagnostics, []);
+      const after = await settings(home);
+      const profile = ((after["llm-pi-ai"] as Record<string, unknown>)["providers"] as Record<
+        string,
+        Record<string, unknown>
+      >)["opencode-go"]!;
+      assert.equal(profile["api"], "openai-completions");
+      assert.equal(profile["baseURL"], "https://opencode.ai/zen/go/v1");
+      const models = profile["models"] as Array<Record<string, unknown>>;
+      const materialized = models.find((model) => model["id"] === "deepseek-v4.1-flash");
+      assert.equal(materialized?.["contextWindow"], 1000000);
+      assert.equal(materialized?.["maxTokens"], 384000);
+      assert.deepEqual(after["agent-default-model"], {
+        provider: "opencode-go",
+        model: "deepseek-v4.1-flash",
+      });
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
+test("OpenCode Go refuses a model outside the plan", async () => {
+  await withHome(async (home) => {
+    await writeFile(
+      join(home, "settings.yaml"),
+      [
+        "agent-default-model:",
+        "  provider: opencode-go",
+        "  model: deepseek-v4.1-flash",
+        "llm-pi-ai:",
+        "  providers:",
+        "    opencode-go:",
+        "      apiKeyEnv: OPENCODE_GO_API_KEY",
+        "",
+      ].join("\n"),
+    );
+    await writeFile(
+      join(home, ".credentials.yaml"),
+      "version: 1\nrefs:\n  OPENCODE_GO_API_KEY: sk-test\n",
+    );
+    const original = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ data: [{ id: "deepseek-v4.1-flash" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as typeof fetch;
+    try {
+      await assert.rejects(
+        admin(home).selectModel({ provider: "opencode-go", model: "deepseek-v4-flash" }),
+        (err: unknown) => err instanceof RuntimeModelError && /isn't offered/.test(err.message),
+      );
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});
+
+test("a custom provider on an OpenCode endpoint gets the session header", async () => {
+  await withHome(async (home) => {
+    const modelAdmin = admin(home);
+    await modelAdmin.saveProvider({
+      provider: "lab-opencode",
+      displayName: "Lab OpenCode",
+      baseURL: "https://opencode.ai/zen/go/v1",
+      api: "openai-completions",
+      apiKey: "sk-test",
+      models: ["deepseek-v4.1-flash"],
+    });
+    const doc = await settings(home);
+    const profile = ((doc["llm-pi-ai"] as Record<string, unknown>)["providers"] as Record<
+      string,
+      Record<string, unknown>
+    >)["lab-opencode"]!;
+    assert.ok(
+      ((profile["headers"] as Record<string, string>)["x-opencode-session"] ?? "").length > 0,
+    );
+  });
+});
+
 test("discovery answers a catalog provider without a network call", async () => {
   await withHome(async (home) => {
     const models = await admin(home).discoverModels({ provider: "openai" });
