@@ -34,7 +34,22 @@ registerAction(MOLQL_TOOL_NAME, async (payload) => {
     // still tells the user what to do.
     throw new MolqlError("Open a structure file to apply this selection.", "NO_VIEWER");
   }
-  const directive = await applyMolqlToolResult(payload, { target });
+  let directive;
+  try {
+    directive = await applyMolqlToolResult(payload, { target });
+  } catch (err) {
+    // A valid expression that matched nothing must not look like a silent
+    // success: without this the camera used to jump to the world origin and
+    // nothing was highlighted.
+    if (err instanceof MolqlError && err.code === "EMPTY") {
+      toast.error("That selection matched no atoms", {
+        description: path
+          ? `Nothing in “${path}” matches it — check the chain/residue ids.`
+          : undefined,
+      });
+    }
+    throw err;
+  }
   if (!directive) {
     console.warn("[frontend-actions] molql result carried no MolQL expression", payload);
   }

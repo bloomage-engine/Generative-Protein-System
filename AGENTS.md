@@ -399,7 +399,15 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   compiles the expression with `Script.toLoci({expression, language:'mol-script'}, structure)`
   and, by default, applies a PERSISTENT selection (`interactivity.lociSelects.selectOnly`)
   plus a camera focus (`managers.camera.focusLoci`); `mode:"highlight"` uses the
-  transient `lociHighlights.highlightOnly`. `molstar` is pinned exactly `5.9.0`
+  transient `lociHighlights.highlightOnly`. **An EMPTY selection is refused
+  before the viewer is touched** (`MolqlError("EMPTY")`, toast in
+  `lib/frontend-actions/molql.ts`): `selectOnly` on an empty loci CLEARS the
+  selection and `focusLoci` fits a zero-radius sphere at the world origin, which
+  looks exactly like "the camera dove into the protein and nothing is
+  highlighted" with no error. `MolqlViewer.focus` also guards the move: a hidden
+  tab's zero-sized canvas would degenerate the fit, and `extraRadius`/`minRadius`
+  keep a single residue from filling the whole screen. `molstar` is pinned
+  exactly `5.9.0`
   and its skin is imported by the app (which owns `sass`), so the package stays a
   pure `tsc` build and its `./formats` + `./directive` entries stay
   molstar-runtime-free (and thus Node-testable).

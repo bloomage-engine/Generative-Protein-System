@@ -31,10 +31,12 @@ export const MOLQL_TOOL_NAME = "molql";
  *
  * `NO_VIEWER`/`NO_STRUCTURE`/`NOT_READY` are EXPECTED when a selection arrives
  * before the user has a structure open (e.g. a tool call replayed from history);
- * the UI shows a status but does not treat them as errors. `COMPILE` is an
- * actual invalid expression / molstar failure.
+ * the UI shows a status but does not treat them as errors. `EMPTY` is a valid
+ * expression that matched nothing (never applied: an empty selection is not a
+ * highlight, and focusing it throws the camera at the world origin). `COMPILE`
+ * is an actual invalid expression / molstar failure.
  */
-export type MolqlErrorCode = "NO_VIEWER" | "NO_STRUCTURE" | "NOT_READY" | "COMPILE";
+export type MolqlErrorCode = "NO_VIEWER" | "NO_STRUCTURE" | "NOT_READY" | "EMPTY" | "COMPILE";
 
 /**
  * A MolQL compile/apply failure. Defined in this molstar-runtime-free module so

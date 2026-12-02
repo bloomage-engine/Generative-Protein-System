@@ -94,14 +94,17 @@ function parseSignature(signature: string): CompletedToolCall[] {
 function isExpectedFailure(err: unknown): boolean {
   return (
     err instanceof MolqlError &&
-    (err.code === "NO_VIEWER" || err.code === "NO_STRUCTURE" || err.code === "NOT_READY")
+    (err.code === "NO_VIEWER" ||
+      err.code === "NO_STRUCTURE" ||
+      err.code === "NOT_READY" ||
+      err.code === "EMPTY")
   );
 }
 
 /** Shared status text for an applying/applied/failed frontend action. */
 function statusLabel(status: DispatchStatus | null): string {
   if (status === "applied") return "applied";
-  if (status === "failed") return "not applied — open a structure file first";
+  if (status === "failed") return "not applied";
   return "pending";
 }
 

@@ -208,7 +208,22 @@ export class MolqlViewer implements MolqlSelectionTarget {
   }
 
   focus(loci: StructureElement.Loci): void {
-    this.plugin?.managers.camera.focusLoci(loci, { durationMs: 300 });
+    const canvas = this.plugin?.canvas3d;
+    if (!canvas) return;
+    // A hidden tab (the preview keeps every tab mounted but only one visible)
+    // has a ZERO-SIZED canvas; fitting a camera against it degenerates and the
+    // next reveal looks absurdly zoomed. The selection is what matters — skip
+    // the move, the user can double-click to refocus.
+    const { width, height } = canvas.camera.viewport;
+    if (width < 2 || height < 2) return;
+    // A single atom/residue is a ~1 Å sphere, which the default fit blows up to
+    // fill the whole canvas. Keep a readable margin so "zoom to this residue"
+    // shows the pocket instead of one ball.
+    this.plugin?.managers.camera.focusLoci(loci, {
+      durationMs: 300,
+      extraRadius: 8,
+      minRadius: 6,
+    });
   }
 
   /**
