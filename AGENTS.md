@@ -793,6 +793,20 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   maps the `@assistant-ui` registry). `app/layout.tsx` must wrap children in
   `TooltipProvider`. Don't restyle elements with inline styles — the styling
   stack is Tailwind utility classes.
+- **The message's activity is ONE disclosure, not one per group.**
+  `elements/thread.aui.tsx` groups reasoning + tool-call parts under a single
+  `group-activity` and renders it through `elements/activity-run.tsx`: a header
+  that names the CURRENT action while the turn runs ("Thinking…", "Running
+  bash: …", `paper-search-mcp · search_papers`) and rests as
+  `Thought for 12s · 5 tools` afterwards. Expanding it lists one titled row per
+  step (`Thinking`, `Used tool: bash`), each of which expands to its own body —
+  the previous per-run triggers ("Thinking", "3 tool calls", "Thinking", …)
+  stacked a row per phase and never said what was happening. The header is
+  per MESSAGE, never a thread-wide sticky bar; `lib/activity-label.ts` holds the
+  label rules (pure, `test/activity-label.test.mjs`) and the part statuses the
+  framework derives are what make "running" detectable. Interactive tools stay
+  OUTSIDE the section (`standalone-tool-call`), so an approval/question is never
+  hidden behind a collapse.
 - The assistant-ui Thread only starts a request when the user sends a message;
   history on load is handled by the mount probe in `app/page.tsx` (see wire
   contract above) and by `importExternalState`, so don't add `resumeApi`/

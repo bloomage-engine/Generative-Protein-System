@@ -7,14 +7,11 @@ import { ThreadFollowupSuggestions } from "@/components/assistant-ui/elements/fo
 import { Image } from "@/components/assistant-ui/elements/image";
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import { Reasoning } from "@/components/assistant-ui/elements/reasoning.aui";
-import { ReasoningPanel } from "@/components/assistant-ui/elements/reasoning-panel";
-import { buildReasoningTrace } from "@gps/transport-client";
-import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
 import {
-  ToolGroupContent,
-  ToolGroupRoot,
-  ToolGroupTrigger,
-} from "@/components/assistant-ui/elements/tool-group.aui";
+  ActivityReasoningSteps,
+  ActivityRun,
+} from "@/components/assistant-ui/elements/activity-run";
+import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { Composer } from "@/components/assistant-ui/elements/composer.aui";
 import { Button } from "@/components/ui/button";
@@ -33,7 +30,6 @@ import {
   SuggestionPrimitive,
   ThreadPrimitive,
   unstable_useThreadMessageIds,
-  useMessageTiming,
   type FileMessagePartComponent,
   type ImageMessagePartComponent,
   type ToolCallMessagePartComponent,
@@ -54,8 +50,6 @@ import { useStudioStore } from "@/store/studio-store";
 import {
   createContext,
   useContext,
-  useMemo,
-  useState,
   type ComponentType,
   type FC,
   type PropsWithChildren,
@@ -313,54 +307,6 @@ const MessageError: FC = () => {
   );
 };
 
-/**
- * The static-variant reasoning disclosure (assistant-ui "Reasoning" element,
- * step-panel design — docs /elements/reasoning#the-step-panel-design): one
- * titled step per `reasoning` part of the group. Collapsed by default and
- * opened only by the reader; streaming merely styles the trigger (shimmer
- * label, active step). A long step list scrolls inside the panel.
- * The part → step mapping comes from the shared `buildReasoningTrace` so the
- * web app and the examples read the same fields and fallbacks.
- */
-const ReasoningGroupPanel: FC<{ indices: readonly number[] }> = ({
-  indices,
-}) => {
-  const parts = useAuiState((s) => s.message.parts);
-  const status = useAuiState((s) => s.message.status);
-  const trace = useMemo(
-    () =>
-      buildReasoningTrace(
-        indices.flatMap((i) => {
-          const part = parts[i];
-          return part ? [part] : [];
-        }),
-        status,
-      ),
-    [parts, indices, status],
-  );
-  const timing = useMessageTiming();
-  // The disclosure is user-driven: streaming only styles the trigger (shimmer
-  // label / active step), it never opens the panel on its own.
-  const [open, setOpen] = useState(false);
-
-  if (trace.steps.length === 0) return null;
-
-  return (
-    <ReasoningPanel
-      steps={trace.steps}
-      visibleSteps={trace.steps.length}
-      streaming={trace.streaming}
-      open={open}
-      onOpenChange={setOpen}
-      restingLabel={
-        timing?.totalStreamTime
-          ? `Thought for ${Math.round(timing.totalStreamTime / 1000)}s`
-          : "Done thinking"
-      }
-    />
-  );
-};
-
 const AssistantMessage: FC = () => {
   const {
     ToolFallback: ToolFallbackComponent = ToolFallback,
@@ -384,42 +330,35 @@ const AssistantMessage: FC = () => {
       >
         <MessagePrimitive.GroupedParts
           groupBy={groupPartByType({
-            reasoning: ["group-chainOfThought", "group-reasoning"],
-            "tool-call": ["group-chainOfThought", "group-tool"],
+            reasoning: ["group-activity", "group-reasoning"],
+            "tool-call": ["group-activity", "group-tool"],
             "standalone-tool-call": [],
           })}
         >
           {({ part, children }) => {
             switch (part.type) {
-              case "group-chainOfThought":
+              case "group-activity":
+                // ONE header per contiguous activity block, showing the live
+                // action; every step moves inside it (see activity-run.tsx).
                 return (
-                  <div
-                    data-slot="aui_chain-of-thought"
-                    className="flex flex-col gap-2"
-                  >
+                  <ActivityRun indices={part.indices} counts={part.counts}>
                     {children}
-                  </div>
+                  </ActivityRun>
                 );
               case "group-tool":
                 if (ToolGroup) {
                   return <ToolGroup group={part}>{children}</ToolGroup>;
                 }
-                return (
-                  <ToolGroupRoot variant="ghost">
-                    <ToolGroupTrigger
-                      count={part.indices.length}
-                      active={part.status.type === "running"}
-                    />
-                    <ToolGroupContent>{children}</ToolGroupContent>
-                  </ToolGroupRoot>
-                );
+                // Flat: each tool is its own titled row (ToolFallback), so one
+                // click on the activity header reveals every step title.
+                return <div className="flex flex-col gap-1">{children}</div>;
               case "group-reasoning": {
                 if (ReasoningGroup) {
                   return (
                     <ReasoningGroup group={part}>{children}</ReasoningGroup>
                   );
                 }
-                return <ReasoningGroupPanel indices={part.indices} />;
+                return <ActivityReasoningSteps indices={part.indices} />;
               }
               case "text":
                 return <MarkdownText />;
