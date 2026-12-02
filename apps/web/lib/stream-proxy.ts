@@ -12,6 +12,13 @@
  * — the shape `NextResponse` accepts. Cancelling that stream (a browser tab
  * that goes away, a `useTransport` re-render that abandons the watch) destroys
  * the upstream socket, so nothing is left streaming to nobody.
+ *
+ * `agent: false` is deliberate: Node ≥ 19's GLOBAL agent keeps connections
+ * alive, so a hop that idles past the service's `keepAliveTimeout` (Fastify's
+ * default is 72 s) can pick a socket the service is closing at that instant and
+ * fail the whole request with `Error: aborted` / `code: ECONNRESET` — a send
+ * that never reaches the adapter leaves no Run and no log, just a dead click.
+ * A fresh loopback connection costs milliseconds and removes the race.
  */
 import { request as httpRequest, type ClientRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
@@ -135,8 +142,8 @@ export async function requestStream(
 
     req =
       url.protocol === "https:"
-        ? httpsRequest(url, { method, headers }, onResponse)
-        : httpRequest(url, { method, headers }, onResponse);
+        ? httpsRequest(url, { method, headers, agent: false }, onResponse)
+        : httpRequest(url, { method, headers, agent: false }, onResponse);
     req.on("error", (err) => {
       releaseAbort();
       reject(err);
