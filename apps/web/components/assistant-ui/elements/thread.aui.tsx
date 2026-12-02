@@ -11,6 +11,7 @@ import {
   ActivityReasoningSteps,
   ActivityRun,
 } from "@/components/assistant-ui/elements/activity-run";
+import { TurnFollowScroll } from "@/components/assistant-ui/elements/turn-follow-scroll";
 import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { Composer } from "@/components/assistant-ui/elements/composer.aui";
@@ -50,6 +51,9 @@ import { useStudioStore } from "@/store/studio-store";
 import {
   createContext,
   useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
   type ComponentType,
   type FC,
   type PropsWithChildren,
@@ -149,13 +153,20 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
         ["--composer-padding" as string]: "8px",
       }}
     >
-      {/* Classic chat anchoring: turnAnchor is left at its default "bottom" so
-          the viewport auto-scrolls to follow streamed content (turnAnchor="top"
-          would disable bottom-follow and pin the running turn to the top). */}
+      {/* A new question is pinned to the TOP of this box (turnAnchor="top"),
+          with the reply streaming beneath it; earlier turns stay above and are
+          reachable by scrolling up. TurnFollowScroll restores bottom-follow as
+          the answer grows — the library disables its own follow in top mode.
+          `topAnchorMessageClamp` is the library's anchor math only: the user
+          message is CSS-clamped to 12rem below, so 13rem/13rem means "never
+          over-scroll a message we already clamped". */}
       <ThreadPrimitive.Viewport
         data-slot="aui_thread-viewport"
+        turnAnchor="top"
+        topAnchorMessageClamp={{ tallerThan: "13rem", visibleHeight: "13rem" }}
         className="relative flex flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth"
       >
+        <TurnFollowScroll />
         {/* Conversation map: a direct child of the viewport so the rail lands in
             the gutter beside the centered message column. Only present once the
             thread has a turn — its invisible pointer-events overlay would
@@ -470,6 +481,59 @@ const UserImagePart: ImageMessagePartComponent = (part) => (
   </div>
 );
 
+/**
+ * The user message body. A very long question (a pasted document) would push
+ * the reply off-screen once it is pinned to the top, so the body is clamped to
+ * `MAX` with a "Show full text" toggle — the height the viewport's anchor math
+ * assumes (13rem) is above it, so the clamp is what the reader sees.
+ */
+const MAX_USER_MESSAGE_HEIGHT = "12rem";
+
+const UserMessageBody: FC = () => {
+  const [expanded, setExpanded] = useState(false);
+  const [tall, setTall] = useState(false);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (el === null || expanded) return;
+    const measure = (): void => setTall(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [expanded]);
+
+  return (
+    <>
+      <div
+        ref={bodyRef}
+        data-slot="aui_user-message-body"
+        className={cn(
+          "aui-user-message-content peer bg-muted text-foreground relative w-full rounded-xl px-4 py-2.5 wrap-break-word empty:hidden",
+          !expanded && tall && "overflow-hidden",
+        )}
+        style={!expanded && tall ? { maxHeight: MAX_USER_MESSAGE_HEIGHT } : undefined}
+      >
+        <MessagePrimitive.Parts
+          components={{ File: UserFilePart, Image: UserImagePart }}
+        />
+      </div>
+      {tall ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="text-muted-foreground ms-auto mt-1 h-6 px-2 text-[11px]"
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? "收起全文" : "显示全文"}
+        </Button>
+      ) : null}
+    </>
+  );
+};
+
 const UserMessage: FC = () => {
   return (
     <MessagePrimitive.Root
@@ -480,11 +544,7 @@ const UserMessage: FC = () => {
       <UserMessageAttachments />
 
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
-        <div className="aui-user-message-content peer bg-muted text-foreground rounded-xl px-4 py-2.5 wrap-break-word empty:hidden">
-          <MessagePrimitive.Parts
-            components={{ File: UserFilePart, Image: UserImagePart }}
-          />
-        </div>
+        <UserMessageBody />
         <div className="aui-user-action-bar-wrapper absolute start-0 top-1/2 -translate-x-full -translate-y-1/2 pe-2 peer-empty:hidden rtl:translate-x-full">
           <UserActionBar />
         </div>

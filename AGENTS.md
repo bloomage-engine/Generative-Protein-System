@@ -807,6 +807,19 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   framework derives are what make "running" detectable. Interactive tools stay
   OUTSIDE the section (`standalone-tool-call`), so an approval/question is never
   hidden behind a collapse.
+- **A new question starts at the TOP of the thread viewport, then rides the
+  bottom.** `ThreadPrimitive.Viewport` runs `turnAnchor="top"`, so the just-sent
+  question is pinned to the top of the scroll box with the reply streaming
+  beneath it; earlier turns stay above and are reachable by scrolling up (never
+  a thread-wide sticky bar), while opening a Session still lands at the latest.
+  The library DISABLES its own auto-follow in that mode, so
+  `elements/turn-follow-scroll.tsx` pins the bottom itself — which equals the
+  anchor position while the top-anchor reserve still fills the viewport, and
+  becomes a real follow once the answer is taller than the screen. A wheel /
+  touch / paging gesture hands scrolling to the reader for that turn. A very
+  long question is CSS-clamped to 12rem with a "显示全文" toggle
+  (`topAnchorMessageClamp` is 13rem/13rem = "never over-scroll a message we
+  already clamped").
 - The assistant-ui Thread only starts a request when the user sends a message;
   history on load is handled by the mount probe in `app/page.tsx` (see wire
   contract above) and by `importExternalState`, so don't add `resumeApi`/
