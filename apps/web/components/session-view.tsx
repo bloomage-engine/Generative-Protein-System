@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, type FC } from "react";
+import { memo, useMemo, type FC } from "react";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import {
   TransportApiProvider,
@@ -12,6 +12,7 @@ import {
 import { StudioShell } from "./studio/shell";
 import { FrontendBridge } from "./assistant-ui/frontend-bridge";
 import { ComposerInsertProvider } from "./assistant-ui/composer-insert";
+import { ComposerStopProvider } from "./assistant-ui/composer-stop";
 import { useStudioStore, activeStructurePath } from "@/store/studio-store";
 
 /**
@@ -86,15 +87,23 @@ const Session = memo(function Session({
     onFinish: () => useStudioStore.getState().bumpRunsRevision(),
   });
   const openFile = useStudioStore((s) => s.openFile);
+  // Stable identity: the composer's stop handler reads the scope through this
+  // context, and a new object on every render would re-render every consumer.
+  const stopScope = useMemo(
+    () => ({ api, projectId, worktreeId, threadId: sessionId }),
+    [api, projectId, worktreeId, sessionId],
+  );
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <FrontendBridge />
-      <ComposerInsertProvider>
-        <WorkspaceOpenProvider onOpen={(ref) => openFile(ref.workspacePath, ref.name)}>
-          <StudioShell projectId={projectId} />
-        </WorkspaceOpenProvider>
-      </ComposerInsertProvider>
+      <ComposerStopProvider scope={stopScope}>
+        <ComposerInsertProvider>
+          <WorkspaceOpenProvider onOpen={(ref) => openFile(ref.workspacePath, ref.name)}>
+            <StudioShell projectId={projectId} />
+          </WorkspaceOpenProvider>
+        </ComposerInsertProvider>
+      </ComposerStopProvider>
     </AssistantRuntimeProvider>
   );
 });

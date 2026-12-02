@@ -18,6 +18,7 @@
  */
 import { ComposerAddAttachment, ComposerAttachments } from "@/components/assistant-ui/elements/attachment.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
+import { useComposerStop } from "@/components/assistant-ui/composer-stop";
 import { Button } from "@/components/ui/button";
 import { useRuntimeSlashMenu, useWorkspaceMentions } from "@gps/transport-client";
 import {
@@ -304,6 +305,29 @@ export const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
   );
 };
 
+/**
+ * The stop affordance. NOT `ComposerPrimitive.Cancel`: the library's cancel
+ * only aborts a run request opened in this component, so a click on a thread
+ * that is `running` from a probe/watch snapshot did nothing at all and left the
+ * harness working. `useComposerStop` posts the service abort as well (see
+ * `components/assistant-ui/composer-stop.tsx`).
+ */
+const StopRunButton: FC = () => {
+  const stop = useComposerStop();
+  return (
+    <Button
+      type="button"
+      variant="default"
+      size="icon"
+      className="aui-composer-cancel size-7 rounded-full"
+      aria-label="Stop generating"
+      onClick={stop}
+    >
+      <SquareIcon className="aui-composer-cancel-icon size-3.5 fill-current" />
+    </Button>
+  );
+};
+
 const ComposerAction: FC = () => {
   return (
     <div className="aui-composer-action-wrapper relative flex items-center justify-between">
@@ -357,17 +381,7 @@ const ComposerAction: FC = () => {
           </ComposerPrimitive.Send>
         </AuiIf>
         <AuiIf condition={(s) => s.thread.isRunning}>
-          <ComposerPrimitive.Cancel asChild>
-            <Button
-              type="button"
-              variant="default"
-              size="icon"
-              className="aui-composer-cancel size-7 rounded-full"
-              aria-label="Stop generating"
-            >
-              <SquareIcon className="aui-composer-cancel-icon size-3.5 fill-current" />
-            </Button>
-          </ComposerPrimitive.Cancel>
+          <StopRunButton />
         </AuiIf>
       </div>
     </div>
