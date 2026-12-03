@@ -828,6 +828,13 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   long question is CSS-clamped to 12rem with a "显示全文" toggle
   (`topAnchorMessageClamp` is 13rem/13rem = "never over-scroll a message we
   already clamped").
+- **Code inside a dimmed markdown container must not inherit the dim color.**
+  Reasoning bodies are `text-foreground/50`, activity steps `/55`; code that
+  inherited those rendered as gray-on-gray in the light appearance. Code
+  surfaces (chat `pre`, inline `code`, the code header, tool
+  args/result blocks) use the `--code-bg` / `--code-fg` / `--code-border`
+  tokens defined in `app/globals.css`'s `:root` (they reference the theme's own
+  `--muted`/`--foreground`, so a color theme and dark mode both resolve).
 - The assistant-ui Thread only starts a request when the user sends a message;
   history on load is handled by the mount probe in `app/page.tsx` (see wire
   contract above) and by `importExternalState`, so don't add `resumeApi`/

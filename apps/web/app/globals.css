@@ -44,6 +44,17 @@
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
+  /*
+   * Code surfaces get their OWN token pair (chat markdown, tool args/results).
+   * They used to inherit the surrounding text color, so code inside a dimmed
+   * container — a reasoning body (`text-foreground/50`), an activity step
+   * (`/55`) — rendered as gray on gray in the light appearance: readable size,
+   * unreadable contrast. These reference the theme's own tokens, so a color
+   * theme (html[data-theme=…]) and dark mode both resolve without extra blocks.
+   */
+  --code-bg: var(--muted);
+  --code-fg: var(--foreground);
+  --code-border: var(--border);
   --radius: 0.625rem;
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
