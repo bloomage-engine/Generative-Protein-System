@@ -18,6 +18,8 @@
     "typecheck:tests": "tsc -p tsconfig.tests.json",
     "build:web:standalone": "cross-env NEXT_OUTPUT=standalone npm run build -w @gps/web",
     "dev:web": "npm run dev -w @gps/web",
+    "start:web": "node scripts/start-web.mjs",
+    "start:service": "npm start -w @gps/transport-service",
     "dev:service": "npm run dev -w @gps/transport-service",
     "dev:desktop": "npm run dev -w @gps/desktop",
     "smoke:adapter": "node scripts/smoke-openclaw-adapter.mjs",

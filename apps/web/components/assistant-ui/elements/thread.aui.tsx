@@ -51,6 +51,7 @@ import { useStudioStore } from "@/store/studio-store";
 import {
   createContext,
   useContext,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -137,11 +138,26 @@ export const Thread: FC<ThreadProps> = ({
   );
 };
 
+/**
+ * Temporary escape hatch for a client that crashes on the new anchoring:
+ * `?noAnchor=1` restores the previous bottom-anchored scrolling (no top anchor,
+ * no follow hook) without a rebuild, so the browser and the layout can be
+ * bisected. Read after mount so the server and client render the same tree.
+ */
+function useNoAnchorFlag(): boolean {
+  const [noAnchor, setNoAnchor] = useState(false);
+  useEffect(() => {
+    setNoAnchor(new URLSearchParams(window.location.search).has("noAnchor"));
+  }, []);
+  return noAnchor;
+}
+
 const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
   isEmpty,
   autoFocus,
 }) => {
   const { Welcome = ThreadWelcome } = useContext(ThreadComponentsContext);
+  const noAnchor = useNoAnchorFlag();
 
   return (
     <ThreadPrimitive.Root
@@ -162,11 +178,15 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
           over-scroll a message we already clamped". */}
       <ThreadPrimitive.Viewport
         data-slot="aui_thread-viewport"
-        turnAnchor="top"
-        topAnchorMessageClamp={{ tallerThan: "13rem", visibleHeight: "13rem" }}
+        {...(noAnchor
+          ? {}
+          : {
+              turnAnchor: "top",
+              topAnchorMessageClamp: { tallerThan: "13rem", visibleHeight: "13rem" },
+            })}
         className="relative flex flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth"
       >
-        <TurnFollowScroll />
+        {noAnchor ? null : <TurnFollowScroll />}
         {/* Conversation map: a direct child of the viewport so the rail lands in
             the gutter beside the centered message column. Only present once the
             thread has a turn — its invisible pointer-events overlay would
