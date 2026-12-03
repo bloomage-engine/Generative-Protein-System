@@ -51,6 +51,13 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
 - `npm install` — install all workspaces
 - `npm run dev` — run service (3001) and web (3000) together via concurrently
 - `npm run dev:service` / `npm run dev:web` — individually
+- `npm run start:web -- <port>` — start the PRODUCTION web build so Ctrl+C
+  actually stops it. `npm start -w @gps/web -- -p 3010` chains npm → sh →
+  `next start` → `next-server`; Ctrl+C only reaches the foreground group, so the
+  terminal looks stuck and the port stays bound. `scripts/start-web.mjs` runs
+  the server in its own process group, forwards SIGINT/SIGTERM to the group,
+  then escalates (SIGKILL after 5 s, then frees the port with fuser/lsof for a
+  `next-server` that detached itself).
 - The service runs **dsh**, and **dsh owns model configuration**. Providers,
   credentials, and the default live in `<DSH_HOME>/settings.yaml`
   (`llm-pi-ai.providers.<route>`, `llm-deepseek`, `agent-default-model`) and
@@ -827,7 +834,9 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   touch / paging gesture hands scrolling to the reader for that turn. A very
   long question is CSS-clamped to 12rem with a "显示全文" toggle
   (`topAnchorMessageClamp` is 13rem/13rem = "never over-scroll a message we
-  already clamped").
+  already clamped"). `?noAnchor=1` restores the previous bottom-anchored
+  scrolling for one page load — a diagnostic bisect for a client-side crash (and
+  a way to keep working while the browser is investigated).
 - **Code inside a dimmed markdown container must not inherit the dim color.**
   Reasoning bodies are `text-foreground/50`, activity steps `/55`; code that
   inherited those rendered as gray-on-gray in the light appearance. Code
