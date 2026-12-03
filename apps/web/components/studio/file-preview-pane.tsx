@@ -45,6 +45,11 @@ const StructureRenderer = dynamic(
   { ssr: false, loading: () => <ViewerLoading /> },
 );
 
+const TableRenderer = dynamic(
+  () => import("./renderers/TableRenderer").then((m) => m.TableRenderer),
+  { ssr: false, loading: () => <ViewerLoading /> },
+);
+
 const MsaRenderer = dynamic(
   () => import("./renderers/MsaRenderer").then((m) => m.MsaRenderer),
   { ssr: false, loading: () => <ViewerLoading /> },
@@ -267,6 +272,11 @@ function Preview({ path, name }: { path: string; name: string }) {
           <StructureRenderer path={path} name={name} />
         ) : kind === "msa" ? (
           <MsaRenderer path={path} name={name} />
+        ) : kind === "table" && !sourceView ? (
+          // The table IS the rendered view; the header's source toggle (a
+          // delimited file stays text-editable) hands the same tab to the text
+          // editor instead of showing a table next to a source button.
+          <TableRenderer path={path} name={name} />
         ) : (
           <TextPreview
             path={path}
@@ -304,17 +314,21 @@ function TextPreview({
 
   const [editedText, setEditedText] = useState<string>("");
 
-  // Sync editedText when source view opens or text loads
-  const prevSourceView = useRef(sourceView);
+  // Seed the editor when source view opens — and WAIT for the text if the
+  // toggle is clicked before the fetch settles (a `.csv` opened straight into
+  // source, or a slow file). Without the wait the editor stayed empty, and a
+  // save from it would overwrite the file with nothing.
+  const seededSource = useRef(false);
   useEffect(() => {
-    if (sourceView && !prevSourceView.current) {
-      // Entering source view — initialize from loaded text
-      const initial = text ?? "";
-      setEditedText(initial);
-      onEditedTextChange(initial);
-      onDirtyChange(false);
+    if (!sourceView) {
+      seededSource.current = false;
+      return;
     }
-    prevSourceView.current = sourceView;
+    if (text == null || seededSource.current) return;
+    seededSource.current = true;
+    setEditedText(text);
+    onEditedTextChange(text);
+    onDirtyChange(false);
   }, [sourceView, text, onEditedTextChange, onDirtyChange]);
 
   // Reset when text changes externally (e.g. re-fetch after save)

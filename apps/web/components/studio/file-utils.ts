@@ -1,6 +1,7 @@
 import type { BundledLanguage } from "shiki";
 import { isStructureFile } from "@gps/molstar-viewer/formats";
 import { isMsaFile } from "@gps/msa-viewer/formats";
+import { isSpreadsheetFile, isTabularFile } from "@/lib/tabular";
 
 /**
  * Infer a renderer + code language from a file name / mime (the workspace API
@@ -12,10 +13,20 @@ import { isMsaFile } from "@gps/msa-viewer/formats";
  * `.pdb` from any other binary. The structure formats themselves are owned by
  * `@gps/molstar-viewer/formats`.
  */
-export type FileKind = "markdown" | "json" | "code" | "text" | "pdf" | "structure" | "image" | "msa";
+export type FileKind =
+  | "markdown"
+  | "json"
+  | "code"
+  | "text"
+  | "pdf"
+  | "structure"
+  | "image"
+  | "msa"
+  | "table";
 
 export { isStructureFile } from "@gps/molstar-viewer/formats";
 export { isMsaFile } from "@gps/msa-viewer/formats";
+export { isTabularFile } from "@/lib/tabular";
 
 export function isPdfFile(name: string): boolean {
   return name.toLowerCase().endsWith(".pdf");
@@ -33,6 +44,9 @@ export function kindFor(name: string, mime?: string | null): FileKind {
   if (isStructureFile(name)) return "structure";
   if (isMsaFile(name)) return "msa";
   if (isImageFile(name)) return "image";
+  // A spreadsheet is binary; a delimited file is text but the reader wants a
+  // TABLE, not a highlighted wall of commas (the renderer keeps a raw toggle).
+  if (isTabularFile(name)) return "table";
   const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
   if (mime?.startsWith("text/markdown") || ext === "md" || ext === "markdown" || ext === "mdx")
     return "markdown";
@@ -117,5 +131,6 @@ export function hpcTabJobId(path: string): string {
  */
 export function isTextEditable(name: string): boolean {
   const kind = kindFor(name);
+  if (isSpreadsheetFile(name)) return false;
   return kind !== "pdf" && kind !== "structure" && kind !== "image" && kind !== "msa";
 }

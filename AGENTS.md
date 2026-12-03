@@ -568,6 +568,37 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   the agent reads the alignment TEXT from its own cwd; if tools are ever added,
   `parseMsaMention` is the parse rule they reuse.
 
+## Tabular preview (csv / tsv / xlsx)
+
+- **Name-based kind, self-fetch, one grid.** `kindFor` maps `.csv/.tsv/.tab`
+  (delimited) and `.xlsx/.xlsm` (spreadsheet) to `"table"` —
+  `components/studio/renderers/TableRenderer.tsx` (dynamic, `ssr:false`, only
+  from the preview pane) fetches its own bytes (the text hook would treat a
+  spreadsheet as binary and a 413 is retried on the streamed `download=1`
+  variant), and paints a sticky-header grid with a `#` gutter.
+- **The codec is pure and Node-tested.** `lib/tabular.ts`
+  (`test/tabular.test.mjs`): RFC-4180 parsing (quoted commas/newlines, doubled
+  quotes, CRLF), delimiter SNIFFING for `.csv` (Excel exports `;` outside
+  en-US; `.tsv`/`.tab` are tab by name), ragged rows padded to the widest, blank
+  lines skipped, and row/column ceilings (`TABLE_MAX_ROWS`/`TABLE_MAX_COLUMNS`)
+  reported as `truncated`. `sheetToTabular` runs a spreadsheet sheet through the
+  same grid (`Date` → ISO/local-time, numbers/bools stringified).
+- **Rows are windowed, not mounted.** The `<tbody>` holds only the visible slice
+  between two spacer rows (28 px per row), so a 20k-row export cannot put 20k
+  `<tr>` in the DOM — the technique that keeps a real `<table>` (sticky header,
+  browser-sized columns). Row 0 renders as the header and the body is numbered
+  from 2; columns whose non-empty cells are all numeric are right-aligned.
+- **xlsx is the only new dependency** (`read-excel-file/browser`, dynamic import
+  so it never enters the chat/preview bundle). `readXlsxFile` returns every
+  sheet, so a multi-sheet workbook gets a sheet picker; the file is not
+  text-editable (`isTextEditable`), while csv/tsv remain so — the pane's source
+  toggle hands the tab to the text editor and the renderer's own "原始文本"
+  toggle is the read-only raw view.
+- **Opening source before the text loads must not blank the editor.**
+  `TextPreview` seeds its textarea from the fetched text and WAITS for it (a
+  fast toggle used to leave it empty, and a save from an empty editor would have
+  overwritten the file).
+
 ## Architecture rules
 
 - **Record is authoritative.** Generative Protein System owns the research record — in v1

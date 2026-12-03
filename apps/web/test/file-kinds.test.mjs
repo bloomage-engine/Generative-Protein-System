@@ -148,3 +148,12 @@ test("msa files are not text-editable (no source editor; the renderer owns the r
   assert.equal(isTextEditable("hits.result"), false);
   assert.equal(isTextEditable("data.yaml"), true); // regression: text files still editable
 });
+
+test("tabular files map to the table kind (csv/tsv/xlsx by name)", () => {
+  for (const name of ["data.csv", "DATA.TSV", "counts.tab", "book.xlsx", "book.XLSM"]) {
+    assert.equal(kindFor(name, "text/csv"), "table", name);
+  }
+  // A spreadsheet is binary: no source view. A delimited file stays editable.
+  assert.equal(isTextEditable("book.xlsx"), false);
+  assert.equal(isTextEditable("data.csv"), true);
+});
