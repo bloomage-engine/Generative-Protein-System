@@ -66,6 +66,21 @@
   --sidebar-ring: oklch(0.708 0 0);
 }
 
+/*
+ * Code blocks the highlighter could not process (no fence language, or one the
+ * shared shiki instance does not preload) fall back to a plain `<pre>` inside
+ * `.prose`. Tailwind Typography colors that with `--tw-prose-pre-code`, a light
+ * gray meant for its own dark block — near-invisible on the light appearance's
+ * near-white background. Pin the code tokens here at a specificity that wins
+ * regardless of stylesheet order. Shiki's own blocks carry inline
+ * background/color, so they are unaffected.
+ */
+.prose pre:not(.shiki) {
+  color: var(--code-fg);
+  background-color: var(--code-bg);
+  border-color: var(--code-border);
+}
+
 html,
 body {
   margin: 0;

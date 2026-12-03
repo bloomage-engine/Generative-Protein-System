@@ -835,6 +835,13 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   args/result blocks) use the `--code-bg` / `--code-fg` / `--code-border`
   tokens defined in `app/globals.css`'s `:root` (they reference the theme's own
   `--muted`/`--foreground`, so a color theme and dark mode both resolve).
+  The markdown FILE preview has its own trap: a fence whose language the shared
+  shiki instance does not preload (including NO language at all) falls back to a
+  plain `<pre>` inside `.prose`, and Tailwind Typography colors that with
+  `--tw-prose-pre-code` — a light gray meant for its own dark block, i.e.
+  near-invisible in the light appearance. `.prose pre:not(.shiki)` is therefore
+  pinned to the same code tokens (shiki blocks carry inline colors and are
+  untouched).
 - The assistant-ui Thread only starts a request when the user sends a message;
   history on load is handled by the mount probe in `app/page.tsx` (see wire
   contract above) and by `importExternalState`, so don't add `resumeApi`/
