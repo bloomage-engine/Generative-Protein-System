@@ -6,8 +6,10 @@ import {
   TransportApiProvider,
   WorkspaceApiProvider,
   WorkspaceOpenProvider,
+  refreshWorkspaceRoot,
   useTransport,
   useTransportApi,
+  useWorkspaceApi,
 } from "@gps/transport-client";
 import { StudioShell } from "./studio/shell";
 import { FrontendBridge } from "./assistant-ui/frontend-bridge";
@@ -76,6 +78,7 @@ const Session = memo(function Session({
   sessionId: string;
 }) {
   const { api } = useTransportApi();
+  const workspace = useWorkspaceApi();
   const runtime = useTransport({
     api,
     scope: { projectId, worktreeId },
@@ -84,7 +87,13 @@ const Session = memo(function Session({
     // The status bar's metrics come from the record; a finished run is the
     // signal to refetch. Read the store imperatively so this component — which
     // must never re-render — takes no store subscription.
-    onFinish: () => useStudioStore.getState().bumpRunsRevision(),
+    onFinish: () => {
+      useStudioStore.getState().bumpRunsRevision();
+      // The agent writes into this workspace, so the shared root listing (file
+      // tree, availability chip, and the composer's `@` picker) is stale the
+      // moment the turn ends — revalidate it without waiting for a reload.
+      refreshWorkspaceRoot(workspace.api, { projectId, worktreeId });
+    },
   });
   const openFile = useStudioStore((s) => s.openFile);
   // Stable identity: the composer's stop handler reads the scope through this

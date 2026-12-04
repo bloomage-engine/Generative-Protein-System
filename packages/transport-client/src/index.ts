@@ -40,6 +40,7 @@ export {
 export {
   DEFAULT_WORKSPACE_API,
   WorkspaceApiProvider,
+  refreshWorkspaceRoot,
   useWorkspaceApi,
   WorkspaceRequestError,
   isWorkspaceUnavailable,

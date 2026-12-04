@@ -59,6 +59,7 @@ export type {
   RuntimeModelProvider,
   RuntimeModelSelection,
   RuntimePlugin,
+  RuntimeProjectInit,
   RuntimeProviderDraft,
 } from "./seams.js";
 export { DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_QUOTA_BYTES } from "./seams.js";
