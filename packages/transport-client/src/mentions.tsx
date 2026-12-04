@@ -34,7 +34,12 @@ export interface WorkspaceMentions {
   adapter: MentionBundle["adapter"];
   /** `{ formatter, onInserted }` for `TriggerPopover.Directive`. */
   directive: MentionBundle["directive"];
-  /** Mount the trigger only when the listing has something to offer. */
+  /**
+   * Mount the trigger unless the deployment has NO workspace (503). An EMPTY
+   * or still-loading listing must still mount it: the picker then opens with
+   * a hint — gating on `items.length > 0` made `@` silently dead in a brand-new
+   * Project, whose workspace directory exists but has no entries yet.
+   */
   enabled: boolean;
   /** The directory currently listed. */
   path: string;
@@ -82,7 +87,9 @@ export function useWorkspaceMentions(
   return {
     adapter: mention.adapter,
     directive: mention.directive,
-    enabled: items.length > 0,
+    // The listing being empty is a STATE the picker can describe, not a reason
+    // to remove the trigger (`@` used to do nothing at all in a fresh Project).
+    enabled: !browser.unavailable,
     path: browser.path,
     navigate: browser.navigate,
     refresh: browser.refresh,

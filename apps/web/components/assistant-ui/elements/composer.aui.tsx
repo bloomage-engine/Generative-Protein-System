@@ -25,6 +25,7 @@ import {
   AuiIf,
   ComposerPrimitive,
   unstable_useTriggerPopoverScopeContext,
+  type Unstable_Mention,
 } from "@assistant-ui/react";
 import {
   LexicalComposerInput,
@@ -54,7 +55,7 @@ import {
   ZapIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, type FC } from "react";
+import { useCallback, useEffect, useRef, type FC } from "react";
 
 /**
  * Icons for known runtime commands, keyed by command id; unknown commands
@@ -169,6 +170,108 @@ const MentionBreadcrumb: FC<{ path: string; navigate: (path: string) => void }> 
 const noop = () => {};
 
 /**
+ * Keep the keyboard-highlighted option inside its own scroll panel.
+ *
+ * The library moves the highlight (`aria-selected` / `data-highlighted`) on the
+ * item, but a panel taller than its `max-h` never scrolled — arrowing past the
+ * fold moved the selection to invisible rows. A callback ref (not an effect on
+ * a ref) so it re-attaches when the popover mounts/unmounts, and a
+ * MutationObserver because the highlight change re-renders the ITEM, not the
+ * list. Only the list scrolls: `scrollIntoView` would also page-scroll.
+ */
+function useHighlightReveal(): (node: HTMLDivElement | null) => void {
+  const observer = useRef<MutationObserver | null>(null);
+  return useCallback((node: HTMLDivElement | null) => {
+    observer.current?.disconnect();
+    observer.current = null;
+    if (node === null) return;
+    const reveal = (): void => {
+      const option = node.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
+      if (option === null) return;
+      const list = node.getBoundingClientRect();
+      const row = option.getBoundingClientRect();
+      const margin = 4;
+      if (row.top < list.top + margin) node.scrollTop -= list.top + margin - row.top;
+      else if (row.bottom > list.bottom - margin) node.scrollTop += row.bottom - (list.bottom - margin);
+    };
+    const next = new MutationObserver(reveal);
+    next.observe(node, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["aria-selected", "data-highlighted"],
+    });
+    observer.current = next;
+    reveal();
+  }, []);
+}
+
+/**
+ * The `@` picker panel. Two behaviors that a bare item list does not give:
+ *
+ * 1. **Keyboard navigation must reveal its row.** The library moves the
+ *    highlight (`aria-selected` / `data-highlighted`) on each item, but the
+ *    panel is the only scroll container and nothing scrolled it — arrowing past
+ *    the fold moved the selection to invisible rows. A MutationObserver on the
+ *    panel scrolls the newly highlighted option into view (and only the panel:
+ *    `scrollIntoView` would also page-scroll the composer).
+ * 2. **An empty listing is a state, not a dead key.** A brand-new Project's
+ *    workspace root has no entries yet; the panel says so instead of the `@`
+ *    trigger silently not existing (which is what gating on `items.length` did).
+ */
+const WorkspaceMentionMenu: FC<{
+  items: readonly Unstable_Mention[];
+  path: string;
+  navigate: (path: string) => void;
+  isLoading: boolean;
+  error: string | null;
+}> = ({ items, path, navigate, isLoading, error }) => {
+  const revealRef = useHighlightReveal();
+
+  return (
+    <div
+      ref={revealRef}
+      className="bg-popover text-popover-foreground border-border/60 absolute bottom-full z-10 mb-2 max-h-80 w-80 overflow-y-auto rounded-2xl border p-1.5 shadow-xl"
+      data-slot="aui-composer-mention-menu"
+    >
+      <MentionBreadcrumb path={path} navigate={navigate} />
+      {items.length === 0 ? (
+        <p className="text-muted-foreground px-2.5 py-2 text-xs" data-slot="aui-composer-mention-empty">
+          {isLoading
+            ? "Loading files…"
+            : (error ?? "No files in this workspace yet.")}
+        </p>
+      ) : (
+        items.map((item, index) => {
+          const isDir = item.type === "directory";
+          const isParent = item.label === "..";
+          const Icon = isParent ? CornerLeftUpIcon : isDir ? FolderIcon : FileIcon;
+          return (
+            <ComposerPrimitive.Unstable_TriggerPopoverItem
+              key={item.id || "__parent__"}
+              item={item}
+              index={index}
+              className="data-highlighted:bg-accent flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-start outline-none"
+            >
+              <Icon className="text-muted-foreground size-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium">
+                {item.label}
+              </span>
+              {isDir ? (
+                <ChevronRightIcon className="text-muted-foreground/60 size-3.5 shrink-0" />
+              ) : (
+                <span className="text-muted-foreground/60 shrink-0 font-mono text-[11px]">
+                  file
+                </span>
+              )}
+            </ComposerPrimitive.Unstable_TriggerPopoverItem>
+          );
+        })
+      )}
+    </div>
+  );
+};
+
+/**
  * Build the assistant-ui slash adapter from the runtime command catalog.
  * `execute` appends the command's invocation text as a user message through
  * the thread runtime (not the composer draft), so a partially typed draft is
@@ -177,6 +280,7 @@ const noop = () => {};
 export const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
   const slash = useRuntimeSlashMenu();
   const mentions = useWorkspaceMentions({ withParent: true });
+  const slashMenuRevealRef = useHighlightReveal();
 
   return (
     <ComposerPrimitive.Unstable_TriggerPopoverRoot>
@@ -197,7 +301,8 @@ export const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
                 // (320px) is shorter than this runtime's own menu (7 rows ≈
                 // 456px), so the LAST rows — /permission, /plan — sat below the
                 // fold of an internally scrolling box and looked missing.
-                className="bg-popover text-popover-foreground border-border/60 absolute bottom-full z-10 mb-2 max-h-[min(70vh,32rem)] w-72 overflow-y-auto rounded-2xl border p-1.5 shadow-xl"
+                ref={slashMenuRevealRef}
+            className="bg-popover text-popover-foreground border-border/60 absolute bottom-full z-10 mb-2 max-h-[min(70vh,32rem)] w-72 overflow-y-auto rounded-2xl border p-1.5 shadow-xl"
                 data-slot="aui-composer-slash-menu"
               >
                 {items.map((item, index) => {
@@ -246,37 +351,13 @@ export const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
           <MentionDirectoryNavigation navigate={mentions.navigate} />
           <ComposerPrimitive.Unstable_TriggerPopoverItems>
             {(items) => (
-              <div
-                className="bg-popover text-popover-foreground border-border/60 absolute bottom-full z-10 mb-2 max-h-80 w-80 overflow-y-auto rounded-2xl border p-1.5 shadow-xl"
-                data-slot="aui-composer-mention-menu"
-              >
-                <MentionBreadcrumb path={mentions.path} navigate={mentions.navigate} />
-                {items.map((item, index) => {
-                  const isDir = item.type === "directory";
-                  const isParent = item.label === "..";
-                  const Icon = isParent ? CornerLeftUpIcon : isDir ? FolderIcon : FileIcon;
-                  return (
-                    <ComposerPrimitive.Unstable_TriggerPopoverItem
-                      key={item.id || "__parent__"}
-                      item={item}
-                      index={index}
-                      className="data-highlighted:bg-accent flex w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-start outline-none"
-                    >
-                      <Icon className="text-muted-foreground size-4 shrink-0" />
-                      <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium">
-                        {item.label}
-                      </span>
-                      {isDir ? (
-                        <ChevronRightIcon className="text-muted-foreground/60 size-3.5 shrink-0" />
-                      ) : (
-                        <span className="text-muted-foreground/60 shrink-0 font-mono text-[11px]">
-                          file
-                        </span>
-                      )}
-                    </ComposerPrimitive.Unstable_TriggerPopoverItem>
-                  );
-                })}
-              </div>
+              <WorkspaceMentionMenu
+                items={items}
+                path={mentions.path}
+                navigate={mentions.navigate}
+                isLoading={mentions.isLoading}
+                error={mentions.error}
+              />
             )}
           </ComposerPrimitive.Unstable_TriggerPopoverItems>
         </ComposerPrimitive.Unstable_TriggerPopover>

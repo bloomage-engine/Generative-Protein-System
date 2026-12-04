@@ -181,7 +181,16 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   `@assistant-ui/react-lexical`, docs/adr/0023), so a mention renders inline as
   an icon+name chip while the wire still carries that directive text; the `@`
   trigger is an Action (not a Directive), leaving the trigger's single
-  selection-override slot to the directory-navigation override.
+  selection-override slot to the directory-navigation override. The trigger is
+  mounted unless the deployment has NO workspace (`browser.unavailable`, i.e. a
+  503): gating it on `items.length > 0` made `@` silently dead in a brand-new
+  Project, whose workspace directory exists but is still empty — the picker now
+  opens and says "No files in this workspace yet." (`Loading files…` while the
+  listing is in flight). Both picker panels (mention AND `/`) also keep the
+  keyboard highlight visible: a `useHighlightReveal` callback ref observes the
+  `aria-selected`/`data-highlighted` flip (the highlight re-renders the ITEM, not
+  the list) and scrolls only that panel — arrowing past the fold used to move
+  the selection onto invisible rows.
   The Project Workspace also carries the scheduled-run files under
   `.gps/cron/` (`<id>.md` + `<id>.log.md`), which the file tree lists
   like any other path; `apps/web/app/api/cron` proxies the `/api/cron*` surface to
