@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 export interface GitResult {
@@ -89,14 +89,38 @@ export function createGitRunner(opts: { gitBin?: string } = {}): GitRunner {
 }
 
 /**
- * True when `dir` is inside a git work tree. A missing/unspawnable binary is NOT
- * "not a repo" — it raises {@link GitUnavailableError} so a caller cannot mistake
- * an unavailable git for an ordinary no-repo answer.
+ * True when `dir` IS the root of a git worktree. Being merely INSIDE a repo is
+ * not enough: a Project nested in some other repository would otherwise pass,
+ * and `worktree add` would operate on the ancestor's refs and check its
+ * contents out into the Project. A nested directory without its own `.git`
+ * answers false, so `ensureRepo` initializes it in place instead.
+ *
+ * A missing/unspawnable binary is NOT "not a repo" — it raises
+ * {@link GitUnavailableError} so a caller cannot mistake an unavailable git for
+ * an ordinary no-repo answer.
  */
 export async function isRepo(git: GitRunner, dir: string): Promise<boolean> {
-  const result = await git.run(["rev-parse", "--is-inside-work-tree"], { cwd: dir });
+  const result = await git.run(["rev-parse", "--show-toplevel"], { cwd: dir });
   if (spawnFailed(result)) throw gitUnavailable(result);
-  return result.code === 0 && result.stdout.trim() === "true";
+  if (result.code !== 0) return false;
+  return sameDir(result.stdout.trim(), dir);
+}
+
+/** Compare two directory spellings after resolving symlinks (Windows case-insensitive). */
+async function sameDir(a: string, b: string): Promise<boolean> {
+  const [left, right] = await Promise.all([realpathOrSelf(a), realpathOrSelf(b)]);
+  const norm = (value: string): string => value.replaceAll("\\", "/").replace(/\/+$/, "");
+  return process.platform === "win32"
+    ? norm(left).toLowerCase() === norm(right).toLowerCase()
+    : norm(left) === norm(right);
+}
+
+async function realpathOrSelf(dir: string): Promise<string> {
+  try {
+    return await realpath(dir);
+  } catch {
+    return dir;
+  }
 }
 
 async function ensureGitignore(dir: string): Promise<void> {

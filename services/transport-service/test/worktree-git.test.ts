@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -36,6 +36,26 @@ test("ensureRepo initializes main, gitignores and commits, idempotently", async 
     assert.equal(await ensureRepo(git, dir), false); // already a repo
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a directory nested inside another repository is not a repo of its own", async () => {
+  const ancestor = await tmp();
+  try {
+    await ensureRepo(git, ancestor);
+    const nested = join(ancestor, "nested-project");
+    await mkdir(nested, { recursive: true });
+
+    // Merely being INSIDE the ancestor work tree used to count as "a repo":
+    // `worktree add` then operated on the ancestor's refs and checked its
+    // contents out into the Project.
+    assert.equal(await isRepo(git, nested), false);
+    assert.equal(await ensureRepo(git, nested), true, "the Project is initialized in place");
+    assert.equal(await isRepo(git, nested), true);
+    const top = await git.run(["rev-parse", "--show-toplevel"], { cwd: nested });
+    assert.equal(await isRepo(git, top.stdout.trim()), true, "the nested repo IS its own root");
+  } finally {
+    await rm(ancestor, { recursive: true, force: true });
   }
 });
 
