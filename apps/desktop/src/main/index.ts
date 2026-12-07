@@ -267,22 +267,40 @@ function registerIpc(): void {
   ipcMain.handle("desktop:restartHost", () => restart());
 }
 
-void app
-  .whenReady()
-  .then(async () => {
-    registerIpc();
-    installMenu();
-    await openWorkbench();
-    app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length > 0) return;
-      if (host && hostPorts) {
-        showWorkbench(localUrl(hostPorts));
-        return;
-      }
+// ONE instance per user. A second launch would start a second host on the SAME
+// record path (its startup compaction can then drop rows the other process
+// appended) and a second cron/HPC scheduler (duplicate scheduled runs, two
+// per-process run locks). A second launch only focuses the running app.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    const win = BrowserWindow.getAllWindows()[0];
+    if (!win) {
       void openWorkbench().catch((err) => reportFailure("openWorkbench failed", err));
-    });
-  })
-  .catch((err) => reportFailure("startup failed", err));
+      return;
+    }
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  });
+
+  void app
+    .whenReady()
+    .then(async () => {
+      registerIpc();
+      installMenu();
+      await openWorkbench();
+      app.on("activate", () => {
+        if (BrowserWindow.getAllWindows().length > 0) return;
+        if (host && hostPorts) {
+          showWorkbench(localUrl(hostPorts));
+          return;
+        }
+        void openWorkbench().catch((err) => reportFailure("openWorkbench failed", err));
+      });
+    })
+    .catch((err) => reportFailure("startup failed", err));
+}
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
