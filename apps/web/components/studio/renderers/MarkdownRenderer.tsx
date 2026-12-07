@@ -4,7 +4,6 @@ import * as React from "react";
 import ReactMarkdown from "react-markdown";
 import type { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import rehypeRaw from "rehype-raw";
 import type { BundledLanguage } from "shiki";
 import { useTheme } from "next-themes";
 import { HIGHLIGHT_LANGUAGES, highlightToHtml } from "./highlight";
@@ -71,6 +70,13 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
  * Tailwind typography plugin (the `prose` styles — `@plugin
  * "@tailwindcss/typography"` in app/globals.css), fenced code highlighted by
  * the shared shiki instance in `./highlight`.
+ *
+ * Raw HTML is deliberately NOT parsed (no `rehype-raw`): this preview runs on
+ * the workbench origin with the user's session, and a workspace markdown file
+ * can be agent-downloaded or agent-written. Rendering raw HTML would execute
+ * event-handler attributes and active elements (`iframe`, `object`, `form`)
+ * from that content. A file that needs raw HTML can be read in the source
+ * view; the chat renderer is markdown-only for the same reason.
  */
 export function MarkdownRenderer({ content }: { content: string }) {
   // Stable identity: react-markdown re-parses when `components` changes.
@@ -94,11 +100,7 @@ export function MarkdownRenderer({ content }: { content: string }) {
   return (
     <div className="flex-1 overflow-auto p-6 text-sm leading-6">
       <div className="prose prose-sm dark:prose-invert max-w-none">
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          rehypePlugins={[rehypeRaw]}
-          components={components}
-        >
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
           {content}
         </ReactMarkdown>
       </div>

@@ -40,11 +40,14 @@ export interface StreamUpstreamOptions {
   method?: string;
   headers?: Record<string, string>;
   /**
-   * The request body to send. Text for the small JSON hops; `Uint8Array` for a
-   * raw binary upload, relayed verbatim (the bytes the browser sent become the
-   * exact bytes the service receives).
+   * The request body to send. Text for the small JSON hops; `Uint8Array` or a
+   * web `ReadableStream` for a raw binary upload, relayed verbatim (the bytes
+   * the browser sent become the exact bytes the service receives). A STREAM is
+   * piped through without buffering — its length must already be in `headers`
+   * (the client's own `content-length`), so the service's cap can answer 413
+   * before the whole upload is held anywhere.
    */
-  body?: string | Uint8Array;
+  body?: string | Uint8Array | ReadableStream<Uint8Array>;
   /** Response headers to forward, by name (only those the upstream sent). */
   forward?: readonly string[];
   /**
@@ -68,10 +71,12 @@ export async function requestStream(
   const url = new URL(target);
   const method = options.method ?? "GET";
   const headers: Record<string, string> = { ...options.headers };
-  if (options.body !== undefined) {
-    headers["content-length"] = String(
-      typeof options.body === "string" ? Buffer.byteLength(options.body) : options.body.byteLength,
-    );
+  // Only a buffered body has a length we can compute; a streamed upload keeps
+  // the caller's `content-length` header (when the client sent one).
+  if (typeof options.body === "string") {
+    headers["content-length"] = String(Buffer.byteLength(options.body));
+  } else if (options.body instanceof Uint8Array) {
+    headers["content-length"] = String(options.body.byteLength);
   }
 
   return await new Promise<StreamUpstream>((resolve, reject) => {
@@ -85,7 +90,10 @@ export async function requestStream(
 
     let req: ClientRequest | null = null;
     let answer: IncomingMessage | null = null;
+    /** The piped request body, when the caller passed a stream. */
+    let source: Readable | null = null;
     const onAbort = (): void => {
+      source?.destroy();
       req?.destroy();
       answer?.destroy();
     };
@@ -122,11 +130,17 @@ export async function requestStream(
         });
         return;
       }
-      // An error answer is small and is re-shaped by the caller.
+      // An error answer is small and is re-shaped by the caller. The service
+      // may answer before taking the whole upload (a 413 cap, a bad body):
+      // stop copying the browser's stream instead of draining a huge file.
+      source?.destroy();
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));
       res.on("end", () => {
         releaseAbort();
+        // The upload was cut short: close this request/socket too (the
+        // response is complete, so nothing else is reading it).
+        req?.destroy();
         resolve({
           status,
           headers: forwarded,
@@ -157,6 +171,17 @@ export async function requestStream(
         resolve(CANCELED);
       }
     });
-    req.end(options.body);
+    if (options.body === undefined) {
+      req.end();
+    } else if (typeof options.body === "string" || options.body instanceof Uint8Array) {
+      req.end(options.body);
+    } else {
+      source = Readable.fromWeb(options.body as Parameters<typeof Readable.fromWeb>[0]);
+      source.on("error", (err) => {
+        req?.destroy();
+        reject(err);
+      });
+      source.pipe(req);
+    }
   });
 }

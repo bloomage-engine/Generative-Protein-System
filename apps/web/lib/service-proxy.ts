@@ -28,8 +28,8 @@ export interface ServiceHop {
   /** The upstream path AND its query, e.g. `/api/transport/watch?threadId=s1`. */
   path: string;
   method?: "GET" | "POST" | "PUT" | "DELETE";
-  /** The request body: text for the small JSON hops, or raw bytes for an upload. */
-  body?: string | Uint8Array;
+  /** The request body: text for the small JSON hops, or raw bytes / a web stream for an upload. */
+  body?: string | Uint8Array | ReadableStream<Uint8Array>;
   /** Request headers for the upstream call (`accept`, `content-type`). */
   headers?: Record<string, string>;
   /** Response headers to relay, by name. Defaults to {@link DEFAULT_FORWARD}. */

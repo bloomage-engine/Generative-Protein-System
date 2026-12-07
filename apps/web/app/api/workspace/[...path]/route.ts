@@ -36,16 +36,20 @@ export async function POST(
 ): Promise<NextResponse> {
   const { path } = await ctx.params;
   const { search } = new URL(request.url);
-  // `upload` ships the file's bytes; `delete` ships nothing. Buffering the body
-  // here keeps the relay the single code path both mutations share.
-  const body = new Uint8Array(await request.arrayBuffer());
+  // `upload` ships the file's bytes; `delete` ships nothing. STREAM the body
+  // through instead of buffering it: `await request.arrayBuffer()` held the
+  // whole upload in the web process's memory before the service's cap could
+  // answer 413. The client's own `content-length` rides along so that cap can
+  // still answer before the upload is forwarded.
+  const contentLength = request.headers.get("content-length");
   return proxyToService(request, {
     path: `/api/workspace/${path.map(encodeURIComponent).join("/")}${search}`,
     method: "POST",
-    body,
+    ...(request.body ? { body: request.body } : {}),
     headers: {
       "content-type": request.headers.get("content-type") ?? "application/octet-stream",
       accept: request.headers.get("accept") ?? "application/json",
+      ...(contentLength ? { "content-length": contentLength } : {}),
     },
   });
 }

@@ -340,6 +340,27 @@ function TextPreview({
   }, [text, sourceView, onEditedTextChange]);
 
   if (sourceView) {
+    // Editing is gated on a SUCCESSFUL load: a failed or over-cap fetch leaves
+    // `text` null, and an editable empty textarea seeded from nothing would let
+    // a save replace the original with whatever was typed (the 8 MiB inline cap
+    // makes this reachable for a large file). Show the load state instead.
+    if (text == null) {
+      return (
+        <>
+          {isLoading && (
+            <div className="flex justify-center p-4">
+              <Loader2 className="text-muted-foreground size-4 animate-spin" />
+            </div>
+          )}
+          {error && <p className="text-destructive p-3 text-xs">{error}</p>}
+          {!isLoading && !error && (
+            <p className="text-muted-foreground p-4 text-sm">
+              {mime ?? "Binary file"} — preview is not available. Use download.
+            </p>
+          )}
+        </>
+      );
+    }
     return (
       <textarea
         className="h-full w-full resize-none bg-background p-4 font-mono text-sm whitespace-pre"
@@ -348,7 +369,7 @@ function TextPreview({
           const val = e.target.value;
           setEditedText(val);
           onEditedTextChange(val);
-          onDirtyChange(val !== (text ?? ""));
+          onDirtyChange(val !== text);
         }}
         spellCheck={false}
       />
