@@ -300,9 +300,14 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     // A catalog write must reach the NEXT turn: the dsh child mounts its MCP
     // plugins at launch, so a cached environment keeps the old tool list (a
     // server added here was invisible until a model switch or a restart). Drop
-    // the caller's environments now; the next acquisition rebuilds with the new
-    // rows.
-    releaseEnvironments: releaseAllEnvironments,
+    // the affected environments now; the next acquisition rebuilds with the new
+    // rows. A Project-scoped row drops only that Project (its children mount it
+    // alone) — a project-level edit must not cancel another Project's runs; a
+    // GLOBAL row (or a row moving into/out of the global scope) drops all.
+    releaseEnvironments: async (principal, projectId) => {
+      if (projectId === undefined) return releaseAllEnvironments(principal);
+      await backend.environments.release?.(principal, projectId);
+    },
   });
 
   // -- Project / Session / Run record surface --------------------------------

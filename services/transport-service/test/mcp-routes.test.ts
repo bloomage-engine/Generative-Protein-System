@@ -307,3 +307,58 @@ test("deleting a Project drops its project-scoped MCP rows only", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("a project-scoped MCP write releases only that project; a global one releases all", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gps-mcp-release-"));
+  const settingsPath = join(dir, "settings.json");
+  try {
+    const released: Array<string | undefined> = [];
+    const backend: Backend = {
+      principal: new LocalPrincipalResolver(),
+      environments: {
+        acquire: async (_principal, projectId, worktreeId) => ({
+          adapter: adapter(),
+          workspace: new NullWorkspace(),
+          projectId,
+          worktreeId,
+        }),
+        release: async (_principal, projectId) => {
+          released.push(projectId);
+        },
+        dispose: async () => {},
+      },
+      cors: { origin: false },
+      records: await projects(),
+      settingsPath,
+      capabilities,
+    };
+    await withServer(backend, async (base) => {
+      const project = await create(base, {
+        id: "lab",
+        scope: "project",
+        projectId: "proj-a",
+        transport: "stdio",
+        command: "lab-server",
+      });
+      assert.equal(project.status, 201);
+      assert.deepEqual(
+        released,
+        ["proj-a"],
+        "a project-level edit must not cancel another Project's runs",
+      );
+
+      // A GLOBAL row is mounted by EVERY child, so it necessarily invalidates
+      // every Project (the release-all path walks them).
+      const global = await create(base, {
+        id: "github",
+        scope: "global",
+        transport: "stdio",
+        command: "npx",
+      });
+      assert.equal(global.status, 201);
+      assert.deepEqual(released.slice(1).sort(), ["proj-a", "proj-b"]);
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -34,16 +34,41 @@ export interface McpRouteDeps {
    * Drop cached environments after a catalog write. The dsh child mounts its MCP
    * plugins at launch, so an existing environment keeps the OLD tool list until
    * it is rebuilt — without this, a saved server only appears after a model
-   * switch or a service restart.
+   * switch or a service restart. A Project-scoped row invalidates only that
+   * Project (the second argument); no argument means every Project, which is
+   * correct only for a GLOBAL row (every child mounts it).
    */
-  releaseEnvironments?: (principal: Principal) => Promise<void>;
+  releaseEnvironments?: (principal: Principal, projectId?: string) => Promise<void>;
+}
+
+/**
+ * The Projects whose cached environments a changed row invalidates; `null`
+ * means EVERY Project (a GLOBAL row is mounted by every child, so no narrower
+ * answer is correct). A project-level edit must not cancel another Project's
+ * in-flight runs.
+ */
+function releaseTargets(...servers: readonly Pick<McpServerSettings, "scope" | "projectId">[]): string[] | null {
+  const projects = new Set<string>();
+  for (const server of servers) {
+    if (server.scope !== "project" || !server.projectId) return null;
+    projects.add(server.projectId);
+  }
+  return [...projects];
 }
 
 /** Rebuild the next turn's environment, best-effort (a write already landed). */
-async function releaseAfterWrite(deps: McpRouteDeps, principal: Principal): Promise<void> {
+async function releaseAfterWrite(
+  deps: McpRouteDeps,
+  principal: Principal,
+  projects: readonly string[] | null,
+): Promise<void> {
   if (!deps.releaseEnvironments) return;
   try {
-    await deps.releaseEnvironments(principal);
+    if (projects === null) {
+      await deps.releaseEnvironments(principal);
+      return;
+    }
+    for (const projectId of projects) await deps.releaseEnvironments(principal, projectId);
   } catch (err) {
     console.error("[transport-service] releasing environments after an MCP change failed", err);
   }
@@ -112,7 +137,7 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpRouteDeps): voi
       if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
       await validateProjectScope(deps.records, parsed.value);
       const server = await createMcpServer(deps.settingsPath, body);
-      await releaseAfterWrite(deps, principal);
+      await releaseAfterWrite(deps, principal, releaseTargets(parsed.value));
       return reply.code(201).send({ server });
     } catch (err) {
       const mapped = sendError(reply, err);
@@ -134,7 +159,9 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpRouteDeps): voi
       if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
       await validateProjectScope(deps.records, parsed.value);
       const server = await updateMcpServer(deps.settingsPath, id, body);
-      await releaseAfterWrite(deps, principal);
+      // Both scopes are invalidated: a row moving from one Project to another
+      // changes the catalog of BOTH children.
+      await releaseAfterWrite(deps, principal, releaseTargets(existing, parsed.value));
       return { server };
     } catch (err) {
       const mapped = sendError(reply, err);
@@ -148,8 +175,9 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpRouteDeps): voi
     if (!canManage(principal)) return forbidden(reply);
     const { id } = request.params as { id: string };
     try {
+      const existing = await findMcpServer(deps.settingsPath, id);
       await deleteMcpServer(deps.settingsPath, id);
-      await releaseAfterWrite(deps, principal);
+      if (existing) await releaseAfterWrite(deps, principal, releaseTargets(existing));
       return { ok: true };
     } catch (err) {
       const mapped = sendError(reply, err);
