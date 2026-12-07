@@ -606,6 +606,15 @@ export class DshRuntimeAdapter implements RuntimeAdapter {
   }
 
   /**
+   * Abort ONE session's in-flight turn — the workbench's stop button is per
+   * conversation, and a scheduled run in another Session of the same Worktree
+   * must keep going. An unknown key is a no-op (there is nothing in flight).
+   */
+  abortSession(sessionKey: string, reason?: string): void {
+    this.runtimes.get(sessionKey)?.abort(reason);
+  }
+
+  /**
    * Drop this adapter's child generation when its cached Environment is
    * evicted (a live model switch). In-flight runs are aborted; the next
    * acquisition builds a new child with the newly selected route.

@@ -12,7 +12,7 @@
  * workspace directory (`<PROJECT_ROOT>/<projectId>/`, docs/adr/0006).
  */
 import type { Id, Project, RecordStore, Run, Session, Worktree } from "@gps/record";
-import { DEFAULT_WORKTREE_ID, MAIN_BRANCH } from "@gps/record";
+import { DEFAULT_WORKTREE_ID, MAIN_BRANCH, sessionWorktreeId } from "@gps/record";
 
 export interface RecordDefaults {
   projectId: Id;
@@ -34,6 +34,24 @@ export class WorktreeNotFoundError extends Error {
   ) {
     super(`worktree not found: ${worktreeId}`);
     this.name = "WorktreeNotFoundError";
+  }
+}
+
+/**
+ * Thrown when a claimed session key exists, but under a DIFFERENT Project or
+ * Worktree. Session ids are globally keyed in the store, and a runtime default
+ * key (`default`, `gps`, …) is not scope-qualified — returning such a row would
+ * drive one Project's workspace while reading/overwriting another Project's
+ * transcript.
+ */
+export class SessionScopeMismatchError extends Error {
+  constructor(
+    readonly sessionId: Id,
+    readonly projectId: Id,
+    readonly worktreeId: Id,
+  ) {
+    super(`session not found in this project/worktree: ${sessionId}`);
+    this.name = "SessionScopeMismatchError";
   }
 }
 
@@ -223,8 +241,21 @@ export function createRecordDirectory(opts: RecordDirectoryOptions): RecordDirec
       sessionKey: Id,
       worktreeId?: Id,
     ): Promise<Session> {
+      const claimedWorktree = worktreeId ?? DEFAULT_WORKTREE_ID;
       const existing = await opts.store.getSession(sessionKey);
-      if (existing) return existing;
+      if (existing) {
+        // Session ids are global; the row is authoritative only for the scope
+        // that owns it. A runtime default key another Project already used must
+        // never resolve here — that would read/overwrite the other Project's
+        // transcript while running in THIS Project's Workspace.
+        if (
+          existing.projectId !== projectId ||
+          sessionWorktreeId(existing) !== claimedWorktree
+        ) {
+          throw new SessionScopeMismatchError(sessionKey, projectId, claimedWorktree);
+        }
+        return existing;
+      }
 
       let pending = inflight.get(sessionKey);
       if (!pending) {
@@ -235,7 +266,7 @@ export function createRecordDirectory(opts: RecordDirectoryOptions): RecordDirec
             id: sessionKey,
             projectId,
             agentId: defaults.agentId,
-            worktreeId: worktreeId ?? DEFAULT_WORKTREE_ID,
+            worktreeId: claimedWorktree,
             createdAt: timestamp,
             updatedAt: timestamp,
           });

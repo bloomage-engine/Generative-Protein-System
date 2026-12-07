@@ -127,7 +127,7 @@ async function backendFromAdapters(options: TransportServiceOptions): Promise<Ba
     environments: new LocalEnvironmentProvider({
       environmentFor: async () => ({ adapter: first, workspace }),
     }),
-    cors: options.cors ?? { origin: true },
+    cors: options.cors ?? { origin: false },
     records,
     capabilities,
     settingsPath,

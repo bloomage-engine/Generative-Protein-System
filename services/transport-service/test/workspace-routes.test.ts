@@ -108,6 +108,29 @@ test("GET /api/workspace/file streams inline content with its mime type", async 
   }
 });
 
+test("GET /api/workspace/file never serves scriptable types inline", async () => {
+  const { root, dispose } = await makeFixture();
+  try {
+    await writeFile(join(root, "page.html"), "<b>hi</b>");
+    await writeFile(join(root, "icon.svg"), "<svg/>");
+    await withServer(wsFor(root), async (base) => {
+      for (const file of ["page.html", "icon.svg"]) {
+        const res = await fetch(`${base}/api/workspace/file?path=${file}`);
+        assert.equal(res.status, 200, file);
+        assert.match(res.headers.get("content-disposition") ?? "", /^attachment/, file);
+        assert.equal(res.headers.get("x-content-type-options"), "nosniff", file);
+        await res.text();
+      }
+      // An ordinary text file stays inline (and nosniff for everything).
+      const md = await fetch(`${base}/api/workspace/file?path=analysis/notes.md`);
+      assert.match(md.headers.get("content-disposition") ?? "", /^inline/);
+      assert.equal(md.headers.get("x-content-type-options"), "nosniff");
+    });
+  } finally {
+    await dispose();
+  }
+});
+
 test("GET /api/workspace/file streams a non-ASCII filename without erroring", async () => {
   const root = await mkdtemp(join(tmpdir(), "gps-ws-routes-"));
   await mkdir(join(root, "reports"));

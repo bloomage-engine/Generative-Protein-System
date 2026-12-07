@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInMemoryRecordStore } from "@gps/record";
 import {
   LocalEnvironmentProvider,
   LocalPrincipalResolver,
@@ -158,5 +159,81 @@ test("GET /api/transport/active-structure reports the file being viewed", async 
     });
   } finally {
     await dispose();
+  }
+});
+
+test("a path-less structure tool resolves in the worktree the file was reported from", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gps-active-structure-"));
+  try {
+    // `main` and a linked worktree each hold a same-named file; the linked
+    // worktree's version has a different O–H1 distance.
+    for (const dir of ["main", "wt-1"]) {
+      await mkdir(join(root, dir), { recursive: true });
+      await writeFile(join(root, dir, "water.pdb"), WATER_PDB);
+    }
+    await writeFile(join(root, "wt-1", "water.pdb"), WATER_PDB.replace("0.957", "1.500"));
+
+    const records = createInMemoryRecordStore();
+    await records.addWorktree({
+      id: "wt-1",
+      projectId: "project-default",
+      name: "wt-1",
+      branch: "wt-1",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    const acquired: string[] = [];
+    const backend: Backend = {
+      principal: new LocalPrincipalResolver(),
+      environments: new LocalEnvironmentProvider({
+        environmentFor: async (_projectId, worktreeId) => {
+          acquired.push(worktreeId);
+          return { adapter: fakeAdapter(), workspace: wsFor(join(root, worktreeId)) };
+        },
+      }),
+      cors: { origin: false },
+      records,
+    };
+    const app = await createTransportService({ backend });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+    try {
+      // The viewer is looking at a structure in the LINKED worktree.
+      const report = await fetch(
+        `${base}/api/transport?projectId=project-default&worktreeId=wt-1`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            commands: [],
+            state: { status: "idle", messages: {} },
+            view: { activeStructure: "water.pdb" },
+          }),
+        },
+      );
+      assert.equal(report.status, 200);
+      await report.text();
+
+      // No explicit path and no worktree claim: the fallback must open the file
+      // in wt-1 (1.5 Å), never a same-named file in `main` (0.957 Å).
+      const res = await measure(base, { kind: "distance", selections: [O, H1] });
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as {
+        path: string;
+        project: string;
+        values: { distance: number };
+      };
+      assert.equal(body.path, "water.pdb");
+      assert.equal(body.project, "project-default");
+      assert.ok(
+        Math.abs(body.values.distance - 1.5) < 0.01,
+        `the linked worktree's file was measured, got ${body.values.distance}`,
+      );
+      assert.ok(acquired.includes("wt-1"), "the reported worktree was acquired");
+    } finally {
+      app.server.closeAllConnections?.();
+      await app.close();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

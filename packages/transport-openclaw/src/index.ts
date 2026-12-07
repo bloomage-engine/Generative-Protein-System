@@ -152,6 +152,15 @@ export class OpenClawRuntimeAdapter implements RuntimeAdapter {
     for (const runtime of this.runtimes.values()) runtime.abort(reason);
   }
 
+  /**
+   * Abort ONE session's in-flight turn. The workbench's stop button is per
+   * conversation; aborting the whole adapter would also cancel another
+   * Session's (or a scheduled run's) turn in the same Worktree.
+   */
+  abortSession(sessionKey: string, reason?: string): void {
+    this.runtimes.get(sessionKey)?.abort(reason);
+  }
+
   approve(approvalId: string, decision: "approve" | "reject"): void {
     void this.gateway?.request("approval.resolve", {
       approvalId,

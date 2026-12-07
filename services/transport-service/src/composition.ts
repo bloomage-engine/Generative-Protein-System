@@ -40,7 +40,14 @@ import { isSafeProjectId, WORKTREES_DIR, worktreeRelPath } from "./worktree/path
 import { applySettingsToEnv, loadSettings, resolveSettingsPath } from "./settings.js";
 
 export interface CorsConfig {
-  /** `true` reflects any origin (loopback single-user); a string locks to it. */
+  /**
+   * `true` reflects any origin (never the transport-service default: this
+   * service grants a credential-free manager principal, so a page on any
+   * origin could drive it); a string/array locks to the deployment's own web
+   * origins. `false` sends no CORS headers at all — correct for every shipped
+   * setup, whose browser traffic reaches the service through the server-side
+   * `/api` proxy on the web origin.
+   */
   origin: boolean | string | string[];
   credentials?: boolean;
 }
@@ -331,7 +338,11 @@ async function localBackend(
   return {
     principal: new LocalPrincipalResolver(),
     environments,
-    cors: { origin: true },
+    // No browser ever talks to the service directly (every hop is the web
+    // app's server-side proxy), so no origin needs reflecting. Reflecting any
+    // origin would let a malicious page drive the credential-free local
+    // administrator through the user's browser.
+    cors: { origin: false },
     records,
     recordDefaults,
     workspaceLimits: {

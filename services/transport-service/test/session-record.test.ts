@@ -126,3 +126,55 @@ test("a reused session key is not reminted, and falls back to the default Projec
     assert.deepEqual(after, before, "a second use returns the same Session row");
   });
 });
+
+test("a session key owned by another Project or Worktree is refused, not shared", async () => {
+  const records = createInMemoryRecordStore();
+  const backend: Backend = {
+    principal: new LocalPrincipalResolver(),
+    environments: localEnv(capturingAdapter({})),
+    cors: { origin: false },
+    records,
+  };
+
+  const probe = (base: string, scope: string, threadId: string) =>
+    fetch(`${base}/api/transport?${scope}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        commands: [],
+        state: { status: "idle", messages: {} },
+        threadId,
+      }),
+    });
+
+  await withServer(backend, async (base) => {
+    await postProbe(base, "sess-owned", "proj-a");
+    assert.equal((await records.getSession("sess-owned"))?.projectId, "proj-a");
+
+    // Another Project claiming the key must not reach proj-a's row (it would
+    // run in ITS workspace while reading/overwriting proj-a's transcript).
+    const otherProject = await probe(base, "projectId=proj-b", "sess-owned");
+    assert.equal(otherProject.status, 404);
+    assert.match(
+      ((await otherProject.json()) as { error: string }).error,
+      /not found in this project\/worktree/,
+    );
+    assert.equal(
+      (await records.getSession("sess-owned"))?.projectId,
+      "proj-a",
+      "the owning row is untouched",
+    );
+
+    // A linked Worktree of the OWNING Project must not reuse a main-worktree
+    // Session either: the run would append to the wrong checkout's transcript.
+    await records.addWorktree({
+      id: "wt-1",
+      projectId: "proj-a",
+      name: "wt-1",
+      branch: "wt-1",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    const otherWorktree = await probe(base, "projectId=proj-a&worktreeId=wt-1", "sess-owned");
+    assert.equal(otherWorktree.status, 404);
+  });
+});

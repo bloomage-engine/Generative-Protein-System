@@ -105,6 +105,52 @@ test("POST /api/transport/abort reaches the adapter", async () => {
   });
 });
 
+test("POST /api/transport/abort targets the claimed session when supported", async () => {
+  const seen: { reason?: string; sessionKey?: string } = {};
+  let fallbackCalls = 0;
+  const adapter: RuntimeAdapter = {
+    runtime: "fake",
+    init: async () => {},
+    run: async function* () {},
+    abort: () => {
+      fallbackCalls += 1;
+    },
+    abortSession: (sessionKey: string, reason?: string) => {
+      seen.sessionKey = sessionKey;
+      seen.reason = reason;
+    },
+  };
+
+  await withServer(adapter, async (base) => {
+    const res = await post(base, "/api/transport/abort?threadId=sess-1", {
+      reason: "user cancelled",
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(seen, { sessionKey: "sess-1", reason: "user cancelled" });
+    assert.equal(fallbackCalls, 0, "the environment-wide abort must not be used");
+  });
+});
+
+test("POST /api/transport/abort falls back to the environment-wide abort", async () => {
+  const seen: { reason?: string } = {};
+  const adapter: RuntimeAdapter = {
+    runtime: "fake",
+    init: async () => {},
+    run: async function* () {},
+    abort: (reason?: string) => {
+      seen.reason = reason;
+    },
+  };
+
+  await withServer(adapter, async (base) => {
+    const res = await post(base, "/api/transport/abort?threadId=sess-1", {
+      reason: "user cancelled",
+    });
+    assert.equal(res.status, 200);
+    assert.equal(seen.reason, "user cancelled");
+  });
+});
+
 test("POST /api/transport/approve reaches an adapter that supports approvals", async () => {
   const seen: { id?: string; decision?: string } = {};
   const adapter: RuntimeAdapter = {

@@ -199,3 +199,37 @@ test("a non-record store (no transcript methods) no-ops instead of throwing", as
   const baseline = await b.watch?.readBaseline?.("sess-d");
   assert.equal(baseline, null, "readBaseline no-ops to null");
 });
+
+test("a FAILED transcript restore suppresses the settle save (no history erasure)", async () => {
+  // A transient read error must not be mistaken for a new Session: `prepare`
+  // would leave an empty state, and `beforePersist` would write that empty (or
+  // new-run-only) transcript over the history it failed to read.
+  let fail = true;
+  const saved: string[] = [];
+  const store: RecordStoreLike = {
+    addRun: async () => {},
+    loadSessionTranscript: async () => {
+      if (fail) throw new Error("transient read failure");
+      return null;
+    },
+    saveSessionTranscript: async (id) => {
+      saved.push(id);
+    },
+  };
+  const b = behavior(store);
+
+  const cold = sessionState({ sessionId: "sess-f" });
+  await b.prepare?.(anyHandle(cold));
+  assert.equal(cold.messages.length, 0, "the failed restore leaves nothing to show");
+  cold.messages.push({ id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] });
+  await b.beforePersist?.(settleCtx(cold, "sess-f"));
+  assert.deepEqual(saved, [], "an unreadable history is never overwritten");
+
+  // The next successful restore clears the suppression and saving resumes.
+  fail = false;
+  const again = sessionState({ sessionId: "sess-f" });
+  await b.prepare?.(anyHandle(again));
+  again.messages.push({ id: "u1", role: "user", parts: [{ type: "text", text: "hi" }] });
+  await b.beforePersist?.(settleCtx(again, "sess-f"));
+  assert.deepEqual(saved, ["sess-f"], "persistence resumes once the read succeeds");
+});

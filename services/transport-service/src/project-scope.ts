@@ -81,12 +81,18 @@ export interface ProjectScopes {
    */
   claim(request: FastifyRequest): Promise<ProjectClaim>;
   /**
+   * The claim AS WRITTEN (no defaulting), so a reader can tell "named this
+   * Project" from "named none" — the active-structure view context uses it to
+   * decide whether a caller addressed a particular scope.
+   */
+  writtenClaim(request: FastifyRequest): { projectId: Id | null; worktreeId: Id | null };
+  /**
    * Acquire a NAMED Project's environment, ignoring the request's claim. For
    * routes that act on the Project in their path rather than a claim (e.g.
-   * delete, which recycles its workspace — docs/adr/0014). Resolves to the
-   * Project's `main` worktree.
+   * delete, which recycles its workspace — docs/adr/0014), and for a stored
+   * view context that names its own worktree. Defaults to the `main` worktree.
    */
-  acquireProject(principal: Principal, projectId: Id): Promise<ProjectScope>;
+  acquireProject(principal: Principal, projectId: Id, worktreeId?: Id): Promise<ProjectScope>;
   /**
    * `acquire`, plus the record's Session for the claimed threadId — found, or
    * first-use recorded under the Project (docs/adr/0007).
@@ -103,15 +109,17 @@ export interface ProjectScopes {
     run: (scope: ProjectScope) => Promise<T>,
   ): Promise<T | FastifyReply>;
   /**
-   * Like {@link withWorkspace}, but against an EXPLICIT Project instead of the
-   * request's claim — for a route that resolves its Project from elsewhere
-   * (e.g. the workspace file the user is currently viewing).
+   * Like {@link withWorkspace}, but against an EXPLICIT Project (and optionally
+   * Worktree) instead of the request's claim — for a route that resolves its
+   * scope from elsewhere (e.g. the workspace file the user is currently
+   * viewing, which belongs to the viewer's worktree).
    */
   withWorkspaceFor<T>(
     request: FastifyRequest,
     projectId: Id,
     reply: FastifyReply,
     run: (scope: ProjectScope) => Promise<T>,
+    worktreeId?: Id,
   ): Promise<T | FastifyReply>;
 }
 
@@ -186,11 +194,14 @@ export function createProjectScopes(opts: ProjectScopeOptions): ProjectScopes {
     };
   };
 
-  const acquireProject = async (principal: Principal, projectId: Id): Promise<ProjectScope> => {
+  const acquireProject = async (
+    principal: Principal,
+    projectId: Id,
+    worktreeId: Id = DEFAULT_WORKTREE_ID,
+  ): Promise<ProjectScope> => {
     // A NAMED Project in the request path is client-supplied too, and the
     // project path routes (delete) reach the workspace root through here.
     requireSafeProjectId(projectId);
-    const worktreeId = DEFAULT_WORKTREE_ID;
     await directory.ensureWorktree(projectId);
     await directory.requireWorktree(projectId, worktreeId);
     return {
@@ -219,6 +230,11 @@ export function createProjectScopes(opts: ProjectScopeOptions): ProjectScopes {
 
     claim: async (request) => resolveClaim(request),
 
+    writtenClaim: (request) => ({
+      projectId: claim(request, PROJECT_CLAIM_KEYS),
+      worktreeId: claim(request, WORKTREE_CLAIM_KEYS),
+    }),
+
     acquireProject,
     withWorkspace,
 
@@ -235,9 +251,9 @@ export function createProjectScopes(opts: ProjectScopeOptions): ProjectScopes {
       };
     },
 
-    async withWorkspaceFor(request, projectId, reply, run) {
+    async withWorkspaceFor(request, projectId, reply, run, worktreeId) {
       try {
-        return await run(await acquireProject(request.principal!, projectId));
+        return await run(await acquireProject(request.principal!, projectId, worktreeId));
       } catch (err) {
         return sendWorkspaceError(reply, err);
       }

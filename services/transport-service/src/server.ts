@@ -45,7 +45,12 @@ import type { Backend, CorsConfig } from "./composition.js";
 import { registerCronRoutes } from "./cron/routes.js";
 import { createCronScheduler } from "./cron/scheduler.js";
 import { createCronStore } from "./cron/store.js";
-import { createRecordDirectory, DEFAULT_RECORD_DEFAULTS, WorktreeNotFoundError } from "./directory.js";
+import {
+  createRecordDirectory,
+  DEFAULT_RECORD_DEFAULTS,
+  SessionScopeMismatchError,
+  WorktreeNotFoundError,
+} from "./directory.js";
 import { registerHpcRoutes } from "./hpc/routes.js";
 import { registerMcpRoutes } from "./mcp/routes.js";
 import { removeMcpServersForProject } from "./mcp/store.js";
@@ -123,6 +128,11 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     if (err instanceof WorktreeNotFoundError) {
       return reply.code(404).send({ error: err.message });
     }
+    // A claimed session key that belongs to another Project/Worktree is "not
+    // found here", not a server fault (and not silently shared).
+    if (err instanceof SessionScopeMismatchError) {
+      return reply.code(404).send({ error: err.message });
+    }
     if (err instanceof GitUnavailableError) {
       return reply.code(503).send({ error: err.message });
     }
@@ -156,13 +166,69 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
   });
   const activeRuns = new Set<string>();
   /**
-   * The structure file the user is CURRENTLY VIEWING, reported on each
-   * `/api/transport` send as `body.view.activeStructure`. A structure tool that
-   * names no file falls back to this, so "operate on the file the user has open"
-   * works WITHOUT putting any UI state into the model prompt. Process-wide
-   * (single-user); a hosted multi-user deployment would scope it per principal.
+   * The structure file each (Project, Worktree) is CURRENTLY VIEWING, reported
+   * on each `/api/transport` send as `body.view.activeStructure`. A structure
+   * tool that names no file falls back to it, so "operate on the file the user
+   * has open" works WITHOUT putting any UI state into the model prompt. Keyed
+   * by scope: another window cannot redirect a measurement, and the file is
+   * opened in the worktree it was reported from — never silently in `main`.
+   * `seq` picks the most recent report for an unscoped caller (the agent-side
+   * check names no Project).
    */
-  let activeStructure: { projectId: string; path: string } | null = null;
+  interface ActiveStructureView {
+    projectId: string;
+    worktreeId: string;
+    path: string;
+    seq: number;
+  }
+  const activeStructures = new Map<string, ActiveStructureView>();
+  let activeStructureSeq = 0;
+  const structureKey = (projectId: string, worktreeId: string): string =>
+    `${projectId}\u0000${worktreeId}`;
+  /** The newest report (or `null` for none) — the unscoped fallback. */
+  const newestView = (views: ActiveStructureView[]): ActiveStructureView | null =>
+    views.reduce<ActiveStructureView | null>(
+      (best, view) => (best === null || view.seq > best.seq ? view : best),
+      null,
+    );
+  /** Record (or clear) one scope's viewed structure. */
+  const reportActiveStructure = (
+    projectId: string,
+    worktreeId: string,
+    path: string | null,
+  ): void => {
+    const key = structureKey(projectId, worktreeId);
+    if (path) activeStructures.set(key, { projectId, worktreeId, path, seq: ++activeStructureSeq });
+    else activeStructures.delete(key);
+  };
+  /**
+   * The view a request addresses: the exact scope it named (a Worktree when
+   * given, else the newest view in that Project), or the newest report at all
+   * when it names no Project.
+   */
+  const activeStructureFor = (claim: {
+    projectId: string | null;
+    worktreeId: string | null;
+  }): ActiveStructureView | null => {
+    if (claim.projectId === null) return newestView([...activeStructures.values()]);
+    const inProject = [...activeStructures.values()].filter(
+      (view) => view.projectId === claim.projectId,
+    );
+    if (claim.worktreeId === null) return newestView(inProject);
+    return inProject.find((view) => view.worktreeId === claim.worktreeId) ?? null;
+  };
+  /**
+   * The worktree a structure target belongs to: the claim as written, else the
+   * viewer's worktree when it is the same Project (a mention is produced by the
+   * viewer), else the resolved claim (the Project's `main`).
+   */
+  const targetWorktree = (
+    written: { worktreeId: string | null },
+    claimed: { projectId: string; worktreeId: string },
+    view: ActiveStructureView | null,
+  ): string =>
+    written.worktreeId ??
+    (view && view.projectId === claimed.projectId ? view.worktreeId : claimed.worktreeId);
   /** 400 body when a structure route has neither an explicit nor an open file. */
   const NO_STRUCTURE_TARGET =
     "no structure file was specified and no structure file is currently open; ask the user which file to use";
@@ -458,17 +524,18 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     // workspace — then the record's Session for the claimed threadId (resolved,
     // or first-use recorded; docs/adr/0007). Resolve identity BEFORE taking the
     // lock, so a failure here cannot leak it.
-    const { principal, environment, projectId, session: sessionRecord } =
+    const { principal, environment, projectId, worktreeId, session: sessionRecord } =
       await scope.sessionOf(request);
 
     // Remember which structure file the client is viewing (service-only UI
     // context — never part of the model prompt). A later structure tool that
-    // names no file targets this.
+    // names no file targets this, in this exact (Project, Worktree) scope.
     const reported = body.view?.activeStructure;
-    activeStructure =
-      typeof reported === "string" && reported.length > 0
-        ? { projectId, path: reported }
-        : null;
+    reportActiveStructure(
+      projectId,
+      worktreeId,
+      typeof reported === "string" && reported.length > 0 ? reported : null,
+    );
 
     const runKey = `${principal.tenant}:${sessionRecord.id}`;
     if (activeRuns.has(runKey)) {
@@ -509,15 +576,28 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
   // reads this so it can ask the user to open a file instead of claiming a
   // selection it cannot apply. `path: null` = the viewed file is not a
   // structure (or none is open).
-  app.get("/api/transport/active-structure", async () => ({
-    path: activeStructure?.path ?? null,
-  }));
+  app.get("/api/transport/active-structure", async (request) => {
+    // A caller that names a scope gets that scope's view; the agent-side check
+    // (which names none) gets the most recent report.
+    const view = activeStructureFor(scope.writtenClaim(request));
+    return { path: view?.path ?? null };
+  });
 
   // -- Run control -----------------------------------------------------------
   app.post("/api/transport/abort", async (request) => {
     const body = (request.body ?? {}) as { reason?: string };
-    const { environment } = await scope.acquire(request);
-    environment.adapter.abort(body.reason);
+    const { environment, threadId } = await scope.acquire(request);
+    const adapter = environment.adapter;
+    // The stop button belongs to ONE conversation: abort the claimed Session
+    // only. The adapter is shared by every Session in the Worktree, so the
+    // environment-wide fallback would also cancel an unrelated conversation —
+    // and a scheduled run. A runtime without per-session control falls back.
+    const sessionKey = canonicalSessionKey(adapter, threadId);
+    if (typeof adapter.abortSession === "function") {
+      adapter.abortSession(sessionKey, body.reason);
+    } else {
+      adapter.abort(body.reason);
+    }
     return { ok: true };
   });
 
@@ -793,9 +873,23 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
         ? await environment.workspace.open(path, { maxBytes: Number.POSITIVE_INFINITY })
         : await environment.workspace.open(path);
       const name = posix.basename(path);
+      // Types that can EXECUTE on this origin are never served inline: the
+      // preview loads images (SVG included) as subresources, where they are
+      // inert, but a direct navigation to the same URL would run HTML/SVG
+      // script on the workbench origin (the workspace is agent-writable and
+      // agent-downloaded). Those types download instead. `nosniff` keeps a
+      // mislabeled body from being sniffed into something active.
+      const scriptable =
+        content.mime === "text/html" ||
+        content.mime === "image/svg+xml" ||
+        content.mime === "application/xhtml+xml";
       reply.header("content-type", content.mime);
       reply.header("content-length", String(content.size));
-      reply.header("content-disposition", contentDisposition(download ? "attachment" : "inline", name));
+      reply.header(
+        "content-disposition",
+        contentDisposition(download || scriptable ? "attachment" : "inline", name),
+      );
+      reply.header("x-content-type-options", "nosniff");
       reply.header("cache-control", "no-store");
       return reply.send(Readable.fromWeb(content.body as Parameters<typeof Readable.fromWeb>[0]));
     });
@@ -810,22 +904,29 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
       molql?: string;
     };
     if (!molql) return reply.code(400).send({ error: "molql is required" });
-    // An explicit path wins; otherwise the file the user is viewing. A route
-    // with neither asks the agent to ask the user, rather than guessing.
+    // An explicit path wins; otherwise the file the user is viewing, resolved
+    // in the scope it was reported from. Neither → ask the user.
+    const written = scope.writtenClaim(request);
+    const claimed = await scope.claim(request);
     const explicit = typeof path === "string" && path.length > 0 ? path : null;
-    const resolved =
+    const view = activeStructureFor(written);
+    const target =
       explicit !== null
-        ? { path: explicit, projectId: null as string | null }
-        : activeStructure;
-    if (!resolved?.path) return reply.code(400).send({ error: NO_STRUCTURE_TARGET });
+        ? {
+            path: explicit,
+            projectId: claimed.projectId,
+            worktreeId: targetWorktree(written, claimed, view),
+          }
+        : view;
+    if (!target) return reply.code(400).send({ error: NO_STRUCTURE_TARGET });
 
     const run = async ({ environment }: ProjectScope) => {
-      const content = await environment.workspace.open(resolved.path!, {
+      const content = await environment.workspace.open(target.path, {
         maxBytes: STRUCTURE_MAX_BYTES,
       });
       const data = await readAll(content.body);
       try {
-        return await computeInteractionsForSelection({ fileName: resolved.path!, data, molql });
+        return await computeInteractionsForSelection({ fileName: target.path, data, molql });
       } catch (err) {
         if (err instanceof UnsupportedStructureFormatError || err instanceof MolqlCompileError) {
           return reply.code(400).send({ error: err.message });
@@ -833,9 +934,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
         throw err;
       }
     };
-    return resolved.projectId
-      ? scope.withWorkspaceFor(request, resolved.projectId, reply, run)
-      : scope.withWorkspace(request, reply, run);
+    return scope.withWorkspaceFor(request, target.projectId, reply, run, target.worktreeId);
   });
 
   // Mol* measurements (label/distance/angle/dihedral/orientation/plane) over a
@@ -857,23 +956,33 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
       return reply.code(400).send({ error: "selections (string[]) is required" });
     }
     // An explicit path (the user named a file / used a mention) wins; otherwise
-    // the file the user is currently viewing. Neither → ask the user.
+    // the file the user is currently viewing, resolved in the scope it was
+    // reported from. Neither → ask the user.
+    const written = scope.writtenClaim(request);
+    const claimed = await scope.claim(request);
     const explicit =
       typeof body.path === "string" && body.path.length > 0 ? body.path : null;
-    const resolved =
+    const view = activeStructureFor(written);
+    const target =
       explicit !== null
-        ? { path: explicit, projectId: null as string | null }
-        : activeStructure;
-    if (!resolved?.path) return reply.code(400).send({ error: NO_STRUCTURE_TARGET });
+        ? {
+            path: explicit,
+            projectId: claimed.projectId,
+            worktreeId: targetWorktree(written, claimed, view),
+          }
+        : view;
+    if (!target) return reply.code(400).send({ error: NO_STRUCTURE_TARGET });
 
     const run = async ({ environment, projectId }: ProjectScope) => {
-      const content = await environment.workspace.open(resolved.path!, { maxBytes: STRUCTURE_MAX_BYTES });
+      const content = await environment.workspace.open(target.path, {
+        maxBytes: STRUCTURE_MAX_BYTES,
+      });
       const data = await readAll(content.body);
       try {
-        const result = await computeMeasurements({ fileName: resolved.path!, data, kind, selections });
+        const result = await computeMeasurements({ fileName: target.path, data, kind, selections });
         // Echo the file the numbers belong to so the tool result and the viewer
         // can target the SAME file (the agent may have omitted it).
-        return { ...result, project: projectId, path: resolved.path };
+        return { ...result, project: projectId, path: target.path };
       } catch (err) {
         if (
           err instanceof UnsupportedStructureFormatError ||
@@ -885,9 +994,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
         throw err;
       }
     };
-    return resolved.projectId
-      ? scope.withWorkspaceFor(request, resolved.projectId, reply, run)
-      : scope.withWorkspace(request, reply, run);
+    return scope.withWorkspaceFor(request, target.projectId, reply, run, target.worktreeId);
   });
 
   app.post("/api/workspace/upload", async (request, reply) => {

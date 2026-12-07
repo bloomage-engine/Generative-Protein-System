@@ -234,8 +234,18 @@ export interface RuntimeAdapter {
    * advance the supplied session state.
    */
   run(session: SessionState, commands: TransportCommand[]): AsyncIterable<StateDelta>;
-  /** Abort the in-flight run, if any. */
+  /**
+   * Abort EVERY in-flight run in this environment. This is the whole-adapter
+   * form; callers with a target session should prefer {@link abortSession}.
+   */
   abort(reason?: string): void;
+  /**
+   * Abort ONE session's in-flight run, leaving every other session alone — the
+   * workbench's stop button is per conversation, and a scheduled run shares the
+   * same Worktree adapter. OPTIONAL: the service falls back to `abort` only
+   * when a runtime has no per-session control.
+   */
+  abortSession?(sessionKey: string, reason?: string): void;
   /**
    * Release runtime resources when this environment is evicted (e.g. a live
    * model switch). OPTIONAL: the service calls it through the environment

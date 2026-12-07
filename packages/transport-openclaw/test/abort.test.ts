@@ -63,3 +63,64 @@ test("abort issues chat.abort for the active gateway run", async () => {
 
   await turn;
 });
+
+/**
+ * The stop button is per conversation: aborting one Session must leave another
+ * Session's in-flight run (or a scheduled run sharing the Worktree adapter)
+ * untouched.
+ */
+test("abortSession cancels only the named session", async () => {
+  const OTHER = "agent:main:other";
+  const requests: Array<{ method: string; params: unknown }> = [];
+  const adapter = new OpenClawRuntimeAdapter({
+    createGateway: (): BackendGateway => {
+      const readyListeners = new Set<() => void>();
+      return {
+        connected: true,
+        start: () => {
+          for (const listener of readyListeners) listener();
+        },
+        stop: () => {},
+        request: async <T,>(method: string, params?: unknown): Promise<T> => {
+          requests.push({ method, params });
+          const sessionKey = (params as { sessionKey?: string } | undefined)?.sessionKey;
+          if (method === "chat.history") return { sessionKey, messages: [] } as T;
+          if (method === "chat.send") return { runId: `run-${sessionKey}`, status: "started" } as T;
+          if (method === "chat.abort") return {} as T;
+          throw new Error(`unexpected request: ${method}`);
+        },
+        onEvent: (_cb: (frame: EventFrame) => void) => () => {},
+        onReady: (listener: () => void) => {
+          readyListeners.add(listener);
+          return () => readyListeners.delete(listener);
+        },
+      };
+    },
+  });
+
+  await adapter.init({
+    binding: { runtime: "openclaw", config: { url: "ws://fake", token: "token" } },
+    recordStore: { addRun: async () => {} },
+  });
+
+  const turn = (sessionId: string) =>
+    (async () => {
+      for await (const _delta of adapter.run(sessionState({ sessionId }), [
+        { type: "add-message", message: { id: `u-${sessionId}`, role: "user", content: "hi" } },
+      ])) {
+        // drain
+      }
+    })();
+  const first = turn(SESSION);
+  const second = turn(OTHER);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  adapter.abortSession(SESSION);
+
+  const aborts = requests.filter((entry) => entry.method === "chat.abort");
+  assert.equal(aborts.length, 1, "only the target session was aborted");
+  assert.deepEqual(aborts[0]!.params, { sessionKey: SESSION, runId: `run-${SESSION}` });
+
+  adapter.abort(); // release the other run
+  await Promise.all([first, second]);
+});

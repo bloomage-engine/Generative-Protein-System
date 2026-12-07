@@ -128,6 +128,15 @@ export function createDshBehavior(deps: DshBehaviorDeps): DshBehavior {
    */
   const minted = new Map<string, number>();
 
+  /**
+   * Sessions whose durable transcript could not be READ this generation (a
+   * transient IO error — a missing file is `null`, not a throw). Their saves
+   * are suppressed: `beforePersist` writes the WHOLE in-memory transcript, so
+   * an empty one would erase the history that failed to load. The next
+   * successful restore clears the flag and persistence resumes.
+   */
+  const restoreFailed = new Set<string>();
+
   /** The next harness session id for one Generative Protein System session. */
   function nextHarnessSessionId(sessionKey: string): string {
     const ordinal = (minted.get(sessionKey) ?? 0) + 1;
@@ -603,7 +612,20 @@ export function createDshBehavior(deps: DshBehaviorDeps): DshBehavior {
       if (handle.state.messages.length > 0) return;
       // A `?.`-guarded optional: the 5 record methods on the seam are OPTIONAL
       // (Task 4), and a miswired non-record store must no-op, not null-deref.
-      const loaded = await recordStore?.loadSessionTranscript?.(handle.sessionKey);
+      let loaded:
+        | Awaited<ReturnType<NonNullable<RecordStoreLike["loadSessionTranscript"]>>>
+        | undefined;
+      try {
+        loaded = await recordStore?.loadSessionTranscript?.(handle.sessionKey);
+      } catch (err) {
+        // A TRANSIENT read failure is not "a new Session": mark the session so
+        // the settle save cannot overwrite the history we could not read, and
+        // keep the run going (history is best-effort for the run loop).
+        restoreFailed.add(handle.sessionKey);
+        log(`transcript restore failed for "${handle.sessionKey}"; save suppressed`, err);
+        return;
+      }
+      restoreFailed.delete(handle.sessionKey);
       if (!loaded) return;
       // The dsh adapter wrote this blob, so the cast is safe.
       handle.replaceMessages(loaded.messages as Message[], loaded.status as SessionState["status"]);
@@ -667,6 +689,10 @@ export function createDshBehavior(deps: DshBehaviorDeps): DshBehavior {
 
     async beforePersist(ctx) {
       // `?.`-guarded (the seam method is optional; a non-record store no-ops).
+      // A transcript whose RESTORE failed this generation is never overwritten:
+      // the in-memory state is empty or new-run-only, and saving it would erase
+      // the history the transient read error hid.
+      if (restoreFailed.has(ctx.sessionKey)) return;
       await recordStore?.saveSessionTranscript?.(ctx.sessionKey, {
         v: 1,
         status: ctx.state.status,
