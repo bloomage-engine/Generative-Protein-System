@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, basename, dirname } from "node:path";
 import {
   FileTooLargeError,
   FsWorkspace,
@@ -314,6 +314,38 @@ test("delete refuses escaping paths, the root, and symlinks", async () => {
 
     await symlink(join(root, "data.csv"), join(root, "link.csv"));
     await assert.rejects(() => ws.delete("link.csv"), WorkspaceEscapeError);
+  } finally {
+    await dispose();
+  }
+});
+
+/**
+ * Regression for the workspace-root deletion hole: an INTERMEDIATE symlink to
+ * the root's parent (`up -> <parent>`) plus the spelling `up/<rootName>`
+ * resolved to the root itself. Containment used to accept the root equality
+ * (`targetReal === rootReal`), and `rm` re-walked the alias, recursively
+ * deleting every file in the workspace (including `.git`) and bypassing the
+ * recycle bin. `delete` must refuse it, `stat` must not alias the root either,
+ * and the workspace contents must stay untouched.
+ */
+test("delete refuses a non-empty path that resolves to the workspace root", async () => {
+  const { root, dispose } = await makeFixture();
+  try {
+    const ws = workspaceFor(root);
+    await symlink(dirname(root), join(root, "up"), "dir");
+    const alias = `up/${basename(root)}`;
+
+    await assert.rejects(() => ws.delete(alias), WorkspacePathError);
+    await assert.rejects(() => ws.stat(alias), WorkspacePathError);
+
+    // Nothing was removed: the workspace still lists its real content.
+    const listing = await ws.list();
+    assert.deepEqual(
+      listing.entries.map((e) => e.path),
+      ["analysis", "data.csv", "README.txt"],
+    );
+    assert.equal(await new Response((await ws.open("data.csv")).body).text(), "a,b\n1,2\n");
+    assert.equal(await new Response((await ws.open("analysis/notes.md")).body).text(), "# notes\nsecond line\n");
   } finally {
     await dispose();
   }

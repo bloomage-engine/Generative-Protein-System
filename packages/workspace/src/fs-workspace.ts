@@ -238,9 +238,16 @@ export class FsWorkspace implements Workspace {
   async delete(relPath: string): Promise<void> {
     const rel = normalizeWorkspacePath(relPath);
     if (rel === "") throw new WorkspacePathError("delete requires a file or directory path");
-    const { abs } = await this.resolveExisting(rel);
+    // Remove the REALPATH-resolved location, never the caller's spelling: an
+    // intermediate symlink must not be re-walked between the containment check
+    // and the removal. A workspace file `up -> <parent>` plus the spelling
+    // `up/<projectId>` used to resolve to the root, pass containment (the root
+    // equality branch), and let `rm` recurse over the whole workspace. The
+    // root-equality guard in `resolveExisting` is the first line of defense;
+    // removing the resolved path closes the re-resolution window as well.
+    const { targetReal } = await this.resolveExisting(rel);
     try {
-      await rm(abs, { recursive: true });
+      await rm(targetReal, { recursive: true });
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") throw new WorkspaceNotFoundError(rel);
       throw err;
@@ -264,7 +271,7 @@ export class FsWorkspace implements Workspace {
    * on platforms where the temp/state dir is itself a symlink), and a symlink
    * target is refused.
    */
-  private async resolveExisting(rel: string): Promise<{ abs: string; st: Stats }> {
+  private async resolveExisting(rel: string): Promise<{ abs: string; targetReal: string; st: Stats }> {
     let rootReal: string;
     try {
       rootReal = await realpath(this.root);
@@ -285,7 +292,16 @@ export class FsWorkspace implements Workspace {
     if (targetReal !== rootReal && !targetReal.startsWith(rootReal + sep)) {
       throw new WorkspaceEscapeError(rel);
     }
-    return { abs, st };
+    // A non-empty path must resolve STRICTLY inside the root. The equality
+    // branch above exists for the root itself (`rel === ""`); letting a
+    // non-empty spelling land on the root through an intermediate symlink to
+    // the parent (`up -> <parent>`, then `up/<projectId>`) made `delete` able
+    // to recurse over the whole workspace. No legitimate non-empty path
+    // resolves to the root, so this guard cannot reject valid input.
+    if (rel !== "" && targetReal === rootReal) {
+      throw new WorkspacePathError(`path resolves to the workspace root: ${rel}`);
+    }
+    return { abs, targetReal, st };
   }
 }
 
