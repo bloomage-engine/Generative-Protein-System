@@ -731,7 +731,12 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   OVERRIDES the ancestor's `hidden`, so the element resurrects inside the
   hidden pane and covers the active tab; a loading-state toggle belongs on an
   overlay over the content, never on the content element itself (pinned by the
-  image test in `tab-state.test.mjs`).
+  image test in `tab-state.test.mjs`). The tab strip itself NEVER scrolls:
+  `TabStrip` divides the bar between the tabs (`flex-1 basis-0`, names
+  truncating, the close button hidden on a narrow INACTIVE tab via a container
+  query), because the old `overflow-x-auto` produced a draggable scrollbar
+  inside the 32 px row that covered the filenames; middle-click closes a tab
+  (pinned by the strip test in `tab-state.test.mjs`).
 - **PDF, image and structure previews are by file NAME, and the viewer fetches
   its own bytes.** `apps/web/components/studio/file-utils.ts` adds
   `pdf`/`image`/`structure` to `FileKind` and decides them from the name

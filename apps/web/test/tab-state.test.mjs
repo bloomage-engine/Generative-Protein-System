@@ -448,3 +448,113 @@ test(
     }
   },
 );
+
+test(
+  "tabs share the width (no scrollbar over the names) and middle-click closes one",
+  { timeout: 240_000 },
+  async (t) => {
+    /**
+     * The strip used to scroll (`overflow-x-auto`): the draggable horizontal
+     * scrollbar sat inside the 32 px row and covered the filenames. Tabs now
+     * divide the width (flex-1 basis-0) and truncate their names, so every open
+     * file stays in the row. Middle-click closes a tab, like a browser.
+     */
+    const executablePath = findChromium();
+    if (!executablePath) {
+      t.skip(
+        "no Chromium found — set PLAYWRIGHT_CHROMIUM_EXECUTABLE or install one (e.g. `npx playwright install chromium`)",
+      );
+      return;
+    }
+
+    const port = await freePort();
+    const server = startWebServer(port);
+    let browser;
+    try {
+      await waitForServer(`http://localhost:${port}`, 120_000);
+      await warmWorkbench(`http://localhost:${port}`);
+
+      const { chromium } = await import("playwright-core");
+      browser = await chromium.launch({ executablePath });
+      const page = await newWorkbenchPage(browser);
+
+      await mockWorkbenchSurfaces(page);
+      await mockRecordSurface(page);
+
+      const names = Array.from({ length: 10 }, (_, i) => `f${String(i + 1).padStart(2, "0")}.txt`);
+      await page.route("**/api/workspace/entries*", (route) =>
+        route.fulfill({
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            path: "",
+            entries: names.map((name) => ({ path: name, name, kind: "file", size: 10 })),
+          }),
+        }),
+      );
+      await page.route("**/api/workspace/file*", (route) =>
+        route.fulfill({
+          status: 200,
+          headers: { "content-type": "text/plain" },
+          body: "line",
+        }),
+      );
+
+      await page.goto(`http://localhost:${port}/projects/p1/sessions/s1`, {
+        waitUntil: "domcontentloaded",
+      });
+      await page.getByText(HISTORY_MARKER).waitFor({ timeout: 30_000 });
+
+      const tree = page.getByRole("tree");
+      await tree.waitFor({ timeout: 30_000 });
+      for (const name of names) {
+        await tree.getByRole("treeitem", { name }).click();
+      }
+
+      // Only the top bar's open-file strip is under test.
+      const strip = page.locator('header [role="tablist"]');
+      const tabs = page.locator('header [role="tab"]');
+      await tabs.first().waitFor({ timeout: 15_000 });
+      assert.equal(await tabs.count(), names.length, "every opened file has a tab");
+
+      // No horizontal scrolling: that is what produced the draggable bar over
+      // the names.
+      const overflow = await strip.evaluate((el) => ({
+        overflowX: getComputedStyle(el).overflowX,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      }));
+      assert.equal(overflow.overflowX, "hidden");
+      assert.ok(
+        overflow.scrollWidth <= overflow.clientWidth + 1,
+        `the strip must not overflow (scrollWidth ${overflow.scrollWidth} > clientWidth ${overflow.clientWidth})`,
+      );
+
+      // Every tab is inside the strip, so every file name is reachable.
+      const stripBox = await strip.boundingBox();
+      assert.ok(stripBox);
+      for (let i = 0; i < names.length; i += 1) {
+        const box = await tabs.nth(i).boundingBox();
+        assert.ok(box && box.width > 0, `${names[i]} must still have a tab`);
+        assert.ok(
+          box.x >= stripBox.x - 0.5 && box.x + box.width <= stripBox.x + stripBox.width + 0.5,
+          `${names[i]} must stay inside the strip`,
+        );
+      }
+
+      // Middle-click (wheel press) closes the tab under the pointer.
+      await tabs.first().click({ button: "middle" });
+      await page.waitForFunction(
+        (count) => document.querySelectorAll('header [role="tab"]').length === count,
+        names.length - 1,
+        { timeout: 10_000 },
+      );
+      assert.equal(await page.locator('header [role="tab"]', { hasText: names[0] }).count(), 0);
+    } catch (error) {
+      throw new Error(`${error.message}\n--- web server log ---\n${server.log().slice(-2000)}`);
+    } finally {
+      await browser?.close();
+      killTree(server.child, port);
+    }
+  },
+);
