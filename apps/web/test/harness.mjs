@@ -183,7 +183,7 @@ export function killTree(child, port) {
   try {
     execFileSync("sh", [
       "-c",
-      `pkill -f "dev -p ${port}" >/dev/null 2>&1; for pid in $(lsof -ti tcp:${port} 2>/dev/null); do kill -9 $pid; done`,
+      `pkill -f "dev.*-p ${port}" >/dev/null 2>&1; for pid in $(lsof -ti tcp:${port} 2>/dev/null); do kill -9 $pid; done`,
     ]);
   } catch {
     /* nothing left to reap */

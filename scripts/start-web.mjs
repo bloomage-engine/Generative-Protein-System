@@ -13,6 +13,12 @@
  * that detached itself.
  *
  * Usage: npm run start:web -- 3010        (default port 3010)
+ *
+ * The server binds LOOPBACK by default: in single-user mode every caller is a
+ * credential-free administrator, so exposing the web port to a network would
+ * hand that privilege to anyone who can reach it. `HOST=0.0.0.0` is the
+ * deliberate opt-in for external access (authenticate first, or use the
+ * enterprise module).
  */
 import { spawn, execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -23,9 +29,10 @@ const require = createRequire(import.meta.url);
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const webDir = join(root, "apps", "web");
 const port = String(process.argv[2] ?? process.env.PORT ?? "3010");
+const host = process.env.HOST ?? "127.0.0.1";
 const nextBin = require.resolve("next/dist/bin/next");
 
-const child = spawn(process.execPath, [nextBin, "start", "-p", port], {
+const child = spawn(process.execPath, [nextBin, "start", "-p", port, "-H", host], {
   cwd: webDir,
   stdio: "inherit",
   // Its own group: the terminal's Ctrl+C must not be the only way to reach it,

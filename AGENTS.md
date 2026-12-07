@@ -57,7 +57,12 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   terminal looks stuck and the port stays bound. `scripts/start-web.mjs` runs
   the server in its own process group, forwards SIGINT/SIGTERM to the group,
   then escalates (SIGKILL after 5 s, then frees the port with fuser/lsof for a
-  `next-server` that detached itself).
+  `next-server` that detached itself). Both `next dev` and `next start` bind
+  LOOPBACK (`-H 127.0.0.1`, and `scripts/start-web.mjs` honors `HOST`):
+  single-user mode grants every caller a credential-free manager principal, so
+  the web port must not be reachable from a network unless that exposure is
+  deliberate — `HOST=0.0.0.0` is the explicit opt-in (and the packaged desktop
+  already hosts both servers on loopback/ephemeral ports).
 - The service runs **dsh**, and **dsh owns model configuration**. Providers,
   credentials, and the default live in `<DSH_HOME>/settings.yaml`
   (`llm-pi-ai.providers.<route>`, `llm-deepseek`, `agent-default-model`) and
