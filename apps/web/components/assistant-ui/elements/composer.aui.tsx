@@ -180,12 +180,33 @@ const noop = () => {};
  * list. Only the list scrolls: `scrollIntoView` would also page-scroll.
  */
 function useHighlightReveal(): (node: HTMLDivElement | null) => void {
-  const observer = useRef<MutationObserver | null>(null);
+  const teardown = useRef<(() => void) | null>(null);
   return useCallback((node: HTMLDivElement | null) => {
-    observer.current?.disconnect();
-    observer.current = null;
+    teardown.current?.();
+    teardown.current = null;
     if (node === null) return;
+
+    // The library highlights an option on HOVER as well as on arrow keys
+    // (`onMouseMove → highlightIndex`), so revealing every highlight change
+    // scrolled the panel under the pointer — sweep to the top edge and the list
+    // jumped back up. Only a KEYBOARD move may scroll. The pointer is tracked by
+    // POSITION (not by "is it over the panel"): hovering must not disable the
+    // keyboard, and the browser re-targets hover — and can emit a `pointermove`
+    // at the same coordinates — when the panel scrolls under a still cursor.
+    let keyboard = false;
+    let pointerX = Number.NaN;
+    let pointerY = Number.NaN;
+
+    const isNavigationKey = (event: KeyboardEvent): boolean =>
+      event.key === "ArrowUp" ||
+      event.key === "ArrowDown" ||
+      event.key === "PageUp" ||
+      event.key === "PageDown" ||
+      event.key === "Home" ||
+      event.key === "End";
+
     const reveal = (): void => {
+      if (!keyboard) return;
       const option = node.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
       if (option === null) return;
       const list = node.getBoundingClientRect();
@@ -194,14 +215,36 @@ function useHighlightReveal(): (node: HTMLDivElement | null) => void {
       if (row.top < list.top + margin) node.scrollTop -= list.top + margin - row.top;
       else if (row.bottom > list.bottom - margin) node.scrollTop += row.bottom - (list.bottom - margin);
     };
-    const next = new MutationObserver(reveal);
-    next.observe(node, {
+
+    // The arrow keys reach the COMPOSER EDITOR, not the panel (the panel never
+    // takes focus), so the modality is tracked at the document: any pointer
+    // movement hands the list back to the mouse, the next nav key takes it.
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (isNavigationKey(event)) keyboard = true;
+    };
+    const onPointerMove = (event: PointerEvent): void => {
+      if (event.clientX === pointerX && event.clientY === pointerY) return;
+      pointerX = event.clientX;
+      pointerY = event.clientY;
+      keyboard = false;
+    };
+
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("pointermove", onPointerMove, true);
+
+    const observer = new MutationObserver(reveal);
+    observer.observe(node, {
       subtree: true,
       attributes: true,
       attributeFilter: ["aria-selected", "data-highlighted"],
     });
-    observer.current = next;
     reveal();
+
+    teardown.current = () => {
+      observer.disconnect();
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("pointermove", onPointerMove, true);
+    };
   }, []);
 }
 
@@ -230,7 +273,7 @@ const WorkspaceMentionMenu: FC<{
   return (
     <div
       ref={revealRef}
-      className="bg-popover text-popover-foreground border-border/60 absolute bottom-full z-10 mb-2 max-h-80 w-80 overflow-y-auto rounded-2xl border p-1.5 shadow-xl"
+      className="bg-popover text-popover-foreground border-border/60 absolute bottom-full z-10 mb-2 max-h-[min(20rem,45vh)] w-80 overflow-y-auto rounded-2xl border p-1.5 shadow-xl"
       data-slot="aui-composer-mention-menu"
     >
       <MentionBreadcrumb path={path} navigate={navigate} />
@@ -302,7 +345,7 @@ export const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
                 // 456px), so the LAST rows — /permission, /plan — sat below the
                 // fold of an internally scrolling box and looked missing.
                 ref={slashMenuRevealRef}
-            className="bg-popover text-popover-foreground border-border/60 absolute bottom-full z-10 mb-2 max-h-[min(70vh,32rem)] w-72 overflow-y-auto rounded-2xl border p-1.5 shadow-xl"
+                className="bg-popover text-popover-foreground border-border/60 absolute bottom-full z-10 mb-2 max-h-[min(32rem,45vh)] w-72 overflow-y-auto rounded-2xl border p-1.5 shadow-xl"
                 data-slot="aui-composer-slash-menu"
               >
                 {items.map((item, index) => {

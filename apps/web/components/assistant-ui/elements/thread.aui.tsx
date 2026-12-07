@@ -214,11 +214,19 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
             <ThreadMessageWindow />
           </div>
 
+          {/* A POSITIONED footer in BOTH layouts, deliberately: the composer's
+              `@`/`/` popovers are `absolute bottom-full`, so they anchor to the
+              nearest positioned ancestor. It used to be `sticky` only when the
+              thread had messages, so in a NEW session (empty thread) the footer
+              was static, the popovers anchored to the scroll viewport instead,
+              and `bottom-full` put them ABOVE it — clipped, i.e. "the @ menu
+              never opens". `relative` is the empty-layout counterpart. */}
           <ThreadPrimitive.ViewportFooter
             className={cn(
               "aui-thread-viewport-footer bg-background flex flex-col gap-4 overflow-visible pb-4 md:pb-6",
-              !isEmpty &&
-                "sticky bottom-0 mt-auto rounded-t-(--composer-radius)",
+              isEmpty
+                ? "relative"
+                : "sticky bottom-0 mt-auto rounded-t-(--composer-radius)",
             )}
           >
             <ThreadScrollToBottom />
