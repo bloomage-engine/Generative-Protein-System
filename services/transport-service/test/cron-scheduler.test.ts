@@ -396,3 +396,134 @@ test("a named session in another project is an error and logs nothing to the tra
     assert.deepEqual(prompts, []);
   });
 });
+
+test("a long run in one Project does not block another Project's next tick", async () => {
+  const rootA = await mkdtemp(join(tmpdir(), "gps-cron-long-a-"));
+  const rootB = await mkdtemp(join(tmpdir(), "gps-cron-long-b-"));
+  try {
+    const store = createCronStore({ now: () => "2026-09-18T00:00:00.000Z" });
+    const wsA = new FsWorkspace(rootA, { agentRoot: rootA });
+    const wsB = new FsWorkspace(rootB, { agentRoot: rootB });
+    await store.write(wsA, { id: "slow", name: "Slow", schedule: "* * * * *", enabled: true, prompt: PROMPT, sessionId: "sa" });
+    await store.write(wsB, { id: "fast", name: "Fast", schedule: "* * * * *", enabled: true, prompt: PROMPT, sessionId: "sb" });
+
+    const records = createInMemoryRecordStore();
+    await records.createProject({ id: "pa", name: "A", createdAt: "2026-09-18T00:00:00.000Z" });
+    await records.createProject({ id: "pb", name: "B", createdAt: "2026-09-18T00:00:00.000Z" });
+    for (const [id, projectId] of [["sa", "pa"], ["sb", "pb"]] as const) {
+      await records.addSession({
+        id,
+        projectId,
+        agentId: "main",
+        createdAt: "2026-09-18T00:00:00.000Z",
+        updatedAt: "2026-09-18T00:00:00.000Z",
+      });
+    }
+    const directory = createRecordDirectory({ store: records });
+    const principal = await new LocalPrincipalResolver().resolve({ headers: {}, url: "" });
+    let enteredSlow!: () => void;
+    const slowStarted = new Promise<void>((resolve) => {
+      enteredSlow = resolve;
+    });
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    const ran: string[] = [];
+    const environments = new LocalEnvironmentProvider({
+      environmentFor: async (projectId) => ({
+        adapter: {
+          runtime: "fake",
+          init: async () => {},
+          run: async function* () {
+            ran.push(projectId);
+            if (projectId === "pa") {
+              enteredSlow();
+              await slowGate;
+            }
+          },
+          abort: () => {},
+        },
+        workspace: projectId === "pa" ? wsA : wsB,
+      }),
+    });
+    const scheduler = createCronScheduler({
+      store,
+      records,
+      directory,
+      environments,
+      principal,
+      activeRuns: new Set(),
+      now: () => new Date("2026-09-18T12:30:00.000Z"),
+    });
+
+    const first = scheduler.tick(); // starts pa's long run and awaits it
+    await slowStarted;
+    // The next interval's tick must still discover pb's due task; it used to
+    // return immediately while a run held the busy flag.
+    await scheduler.tick();
+    assert.ok(ran.includes("pb"), "the other Project's task still fires");
+    releaseSlow();
+    await first;
+  } finally {
+    await rm(rootA, { recursive: true, force: true });
+    await rm(rootB, { recursive: true, force: true });
+  }
+});
+
+test("a runtime error status is logged as an error, not a success", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gps-cron-fail-"));
+  try {
+    const store = createCronStore({ now: () => "2026-09-18T00:00:00.000Z" });
+    const workspace = new FsWorkspace(root, { agentRoot: root });
+    await store.write(workspace, {
+      id: "boom",
+      name: "Boom",
+      schedule: "0 9 * * *",
+      enabled: true,
+      prompt: PROMPT,
+      sessionId: "s1",
+    });
+    const records = createInMemoryRecordStore();
+    await records.addSession({
+      id: "s1",
+      projectId: "project-default",
+      agentId: "main",
+      createdAt: "2026-09-18T00:00:00.000Z",
+      updatedAt: "2026-09-18T00:00:00.000Z",
+    });
+    const directory = createRecordDirectory({ store: records });
+    const principal = await new LocalPrincipalResolver().resolve({ headers: {}, url: "" });
+    const environments = new LocalEnvironmentProvider({
+      environmentFor: async () => ({
+        adapter: {
+          runtime: "fake",
+          init: async () => {},
+          // A failed turn ENDS ITS STREAM NORMALLY (the kit contains failures),
+          // so the scheduler must read the terminal status, not "loop ended".
+          run: async function* () {
+            yield { type: "session-status", status: "running" } as StateDelta;
+            yield { type: "session-status", status: "error" } as StateDelta;
+          },
+          abort: () => {},
+        },
+        workspace,
+      }),
+    });
+    const scheduler = createCronScheduler({
+      store,
+      records,
+      directory,
+      environments,
+      principal,
+      activeRuns: new Set(),
+    });
+
+    const { status } = await scheduler.fire("project-default", "boom");
+    assert.equal(status, "error");
+    const listing = await store.list(workspace);
+    assert.equal(listing.tasks[0]?.lastRun?.status, "error");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

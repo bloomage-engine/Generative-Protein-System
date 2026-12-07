@@ -70,7 +70,6 @@ export function createCronScheduler(deps: CronSchedulerDeps): CronScheduler {
   /** Last minute `(projectId, taskId)` was fired from `tick()`; run-now is exempt. */
   const firedMinutes = new Map<string, string>();
   let timer: ReturnType<typeof setInterval> | null = null;
-  let ticking = false;
 
   const append = async (environment: Environment, id: string, entry: Parameters<CronStore["appendLog"]>[2]) => {
     try {
@@ -149,6 +148,10 @@ export function createCronScheduler(deps: CronSchedulerDeps): CronScheduler {
     };
     try {
       let text = "";
+      // A failed turn completes its stream NORMALLY (the kit contains runtime
+      // failures): the runtime's terminal status is the outcome — "the loop
+      // ended" is not success. The log and the caller's status follow it.
+      let failed = false;
       for await (const delta of environment.adapter.run(runSession, [
         { type: "add-message", message: { id: `cron-${at}-${task.id}`, role: "user", content: task.prompt } },
       ])) {
@@ -157,15 +160,17 @@ export function createCronScheduler(deps: CronSchedulerDeps): CronScheduler {
           if (last?.role === "assistant") text = textOf(last.parts);
         } else if (delta.type === "add-message" && delta.message.role === "assistant") {
           text = textOf(delta.message.parts);
+        } else if (delta.type === "session-status" && delta.status === "error") {
+          failed = true;
         }
       }
       await append(environment, task.id, {
         at,
-        status: "success",
+        status: failed ? "error" : "success",
         sessionId: session.id,
         ...(text ? { message: text.slice(0, maxChars) } : {}),
       });
-      return "success";
+      return failed ? "error" : "success";
     } catch (err) {
       await append(environment, task.id, {
         at,
@@ -180,9 +185,16 @@ export function createCronScheduler(deps: CronSchedulerDeps): CronScheduler {
   };
 
   return {
+    /**
+     * One discovery pass. Ticks are NOT serialized against the runs they start:
+     * a long run used to hold a `ticking` flag and made the interval SKIP whole
+     * minutes, so every task due in those minutes was lost. Overlapping passes
+     * cannot double-fire a task — the fired-minutes check and its `set` have no
+     * await between them — and the shared `activeRuns` lock still refuses a
+     * second run for the same session (`skipped-busy`).
+     */
     async tick() {
-      if (ticking || principal === null) return;
-      ticking = true;
+      if (principal === null) return;
       try {
         const at = now();
         const minute = minuteKey(at);
@@ -210,8 +222,6 @@ export function createCronScheduler(deps: CronSchedulerDeps): CronScheduler {
         }
       } catch (err) {
         onError(err);
-      } finally {
-        ticking = false;
       }
     },
     async fire(projectId, id) {

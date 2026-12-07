@@ -10,7 +10,7 @@ import {
   type CronLogEntry,
   type CronTask,
 } from "@gps/cron";
-import { WorkspaceNotFoundError, type Workspace } from "@gps/transport";
+import { FileTooLargeError, WorkspaceNotFoundError, type Workspace } from "@gps/transport";
 
 export interface CronTaskSummary extends CronTask {
   path: string;
@@ -40,6 +40,24 @@ async function readText(workspace: Workspace, path: string): Promise<string | nu
   }
 }
 
+/**
+ * The newest log entry is all a listing needs, and logs grow for the life of a
+ * task. An over-cap (or unreadable) log yields `null` instead of failing the
+ * WHOLE Project's listing — the scheduler lists through here, and one huge log
+ * used to suspend every schedule in the Project.
+ */
+const LOG_READ_MAX_BYTES = 1024 * 1024;
+
+async function readLogText(workspace: Workspace, path: string): Promise<string | null> {
+  try {
+    const content = await workspace.open(path, { maxBytes: LOG_READ_MAX_BYTES });
+    return await new Response(content.body).text();
+  } catch (err) {
+    if (err instanceof WorkspaceNotFoundError || err instanceof FileTooLargeError) return null;
+    throw err;
+  }
+}
+
 async function writeText(workspace: Workspace, path: string, text: string): Promise<void> {
   await workspace.write(path, new TextEncoder().encode(text), { createParents: true });
 }
@@ -61,16 +79,25 @@ export function createCronStore(opts: { now?: () => string } = {}): CronStore {
         if (entry.kind !== "file") continue;
         const id = taskIdFromPath(entry.path);
         if (id === null) continue;
-        const text = await readText(workspace, entry.path);
-        if (text === null) continue;
-        const parsed = parseTaskDoc(id, text);
-        if ("error" in parsed) {
-          invalid.push({ path: entry.path, error: parsed.error });
-          continue;
+        // Per file: an over-cap or unreadable task/log is that entry's problem,
+        // never the whole listing's (the scheduler lists through here).
+        try {
+          const text = await readText(workspace, entry.path);
+          if (text === null) continue;
+          const parsed = parseTaskDoc(id, text);
+          if ("error" in parsed) {
+            invalid.push({ path: entry.path, error: parsed.error });
+            continue;
+          }
+          const log = await readLogText(workspace, cronLogPath(id));
+          const lastRun = log === null ? null : latestLogEntry(log);
+          tasks.push({ ...parsed.task, path: entry.path, ...(lastRun ? { lastRun } : {}) });
+        } catch (err) {
+          invalid.push({
+            path: entry.path,
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
-        const log = await readText(workspace, cronLogPath(id));
-        const lastRun = log === null ? null : latestLogEntry(log);
-        tasks.push({ ...parsed.task, path: entry.path, ...(lastRun ? { lastRun } : {}) });
       }
       tasks.sort((a, b) => a.id.localeCompare(b.id));
       return { tasks, invalid };

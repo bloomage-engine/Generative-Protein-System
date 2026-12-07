@@ -81,3 +81,18 @@ test("appendLog records the latest run on the listing, and remove deletes both f
     assert.deepEqual((await store.list(workspace)).tasks, []);
   });
 });
+
+test("an oversized run log no longer hides the task (or the Project's schedules)", async () => {
+  await fixture(async (store, workspace, root) => {
+    await store.write(workspace, { id: "digest", name: "Digest", schedule: "0 9 * * *", enabled: true, prompt: "" });
+    // A log beyond the listing's bound used to throw FileTooLargeError out of
+    // `list`, so the scheduler skipped the whole Project.
+    await mkdir(join(root, ".gps", "cron"), { recursive: true });
+    await writeFile(join(root, ".gps", "cron", "digest.log.md"), "x".repeat(2 * 1024 * 1024));
+
+    const listing = await store.list(workspace);
+    assert.deepEqual(listing.tasks.map((t) => t.id), ["digest"]);
+    assert.equal(listing.invalid.length, 0, "an over-cap log is not an invalid task");
+    assert.equal(listing.tasks[0]?.lastRun, undefined, "the over-cap log is skipped, not fatal");
+  });
+});
