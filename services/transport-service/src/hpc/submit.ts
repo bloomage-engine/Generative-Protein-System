@@ -118,10 +118,12 @@ function submitText(input: SubmitInput): string {
 }
 
 /**
- * Prepend the `#SBATCH` directive header the service controls (id, log paths,
- * resource lines) ABOVE the submitted script — a self-authored `#SBATCH` in
+ * Compose the `#SBATCH` directive header the service controls (id, log paths,
+ * resource lines) into the submitted script — a self-authored `#SBATCH` in
  * the body still applies (Slurm's last-directive-wins), which is the
- * documented convention: the caller overrides, the service defaults.
+ * documented convention: the caller overrides, the service defaults. The
+ * caller's shebang (or `#!/bin/bash`) stays the FIRST line: sbatch refuses a
+ * script whose first line is not `#!`.
  */
 export function buildSbatchScript(
   input: SubmitInput,
@@ -149,7 +151,18 @@ export function buildSbatchScript(
   if (input.ntasks !== undefined) lines.push(`#SBATCH --ntasks=${input.ntasks}`);
   if (input.cpusPerTask !== undefined) lines.push(`#SBATCH --cpus-per-task=${input.cpusPerTask}`);
   if (input.mem !== undefined) lines.push(`#SBATCH --mem=${input.mem.replace(/\s+/g, "")}`);
-  return `${lines.join("\n")}\n\n${submitText(input)}\n`;
+
+  // Slurm validates the FIRST line of the script as the interpreter line
+  // (`The first line must start with #!` — src/sbatch/sbatch.c,
+  // `_get_script_buffer`). The directives therefore follow the caller's own
+  // shebang, or a `#!/bin/bash` the service supplies when the body has none.
+  const body = submitText(input);
+  const newline = body.indexOf("\n");
+  const firstLine = newline === -1 ? body : body.slice(0, newline);
+  const hasShebang = firstLine.startsWith("#!");
+  const shebang = hasShebang ? firstLine : "#!/bin/bash";
+  const rest = hasShebang ? (newline === -1 ? "" : body.slice(newline + 1)) : body;
+  return `${shebang}\n${lines.join("\n")}\n\n${rest}\n`;
 }
 
 /**

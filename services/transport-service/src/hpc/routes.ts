@@ -7,8 +7,9 @@
  * the proxy relays verbatim, the client surface owns the degrade.
  */
 import type { FastifyInstance, FastifyReply } from "fastify";
+import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ComputeJob, RecordStore } from "@gps/record";
@@ -251,11 +252,20 @@ export function registerHpcRoutes(app: FastifyInstance, deps: HpcRouteDeps): voi
     if (!job.remoteJobId) return reply.code(409).send({ error: "the job has no remote id — nothing to cancel" });
     // slurm reaps the whole job; linux kills the process GROUP (setsid made the
     // leader its own session, so -pid reaches the command's children too).
+    // Linux's kill must NOT mask a failure: if the process group is still alive
+    // the row must stay OPEN (the poller only revisits open rows, and a row
+    // marked cancelled would hide a process still consuming the cluster). A
+    // failed kill is only success when the leader is already gone.
     const cmd =
-      endpoint.kind === "slurm" ? `scancel ${job.remoteJobId}` : `kill -TERM -${job.remoteJobId} 2>/dev/null; true`;
+      endpoint.kind === "slurm"
+        ? `scancel ${job.remoteJobId}`
+        : `kill -TERM -${job.remoteJobId} 2>/dev/null; rc=$?; [ "$rc" -eq 0 ] || ! kill -0 ${job.remoteJobId} 2>/dev/null`;
     const res = await ssh.run(endpoint, cmd);
-    if (res.code !== 0 && endpoint.kind === "slurm") {
-      return reply.code(502).send({ error: `scancel failed: ${res.stderr.trim() || `exit ${res.code}`}` });
+    if (res.code !== 0) {
+      const what = endpoint.kind === "slurm" ? "scancel" : "kill";
+      return reply
+        .code(502)
+        .send({ error: `${what} failed: ${res.stderr.trim() || `exit ${res.code}`}` });
     }
     const at = new Date().toISOString();
     const cancelled: ComputeJob = { ...job, state: "cancelled", finishedAt: at, updatedAt: at, error: undefined };
@@ -328,8 +338,25 @@ export function registerHpcRoutes(app: FastifyInstance, deps: HpcRouteDeps): voi
           if (res.code !== 0) {
             throw new HpcError(502, `download failed: ${res.stderr.trim() || `exit ${res.code}`}`);
           }
-          const bytes = await readFile(staging);
-          await environment.workspace.write(raw.workspacePath, new Uint8Array(bytes), { createParents: true });
+          // Stream the staged bytes into the workspace instead of reading the
+          // whole remote file into service memory (an oversized or concurrent
+          // download could exhaust the process). The workspace's upload cap is
+          // the same size limit a browser upload obeys.
+          const cap = deps.workspaceLimits?.maxUploadBytes;
+          if (cap !== undefined) {
+            const info = await stat(staging);
+            if (info.size > cap) {
+              throw new HpcError(
+                413,
+                `download is ${info.size} bytes, over the ${cap}-byte workspace limit`,
+              );
+            }
+          }
+          await environment.workspace.write(
+            raw.workspacePath,
+            Readable.toWeb(createReadStream(staging)) as ReadableStream<Uint8Array>,
+            { createParents: true, ...(cap !== undefined ? { maxBytes: cap } : {}) },
+          );
           return { ok: true, workspacePath: raw.workspacePath };
         } finally {
           await rm(dir, { recursive: true, force: true });

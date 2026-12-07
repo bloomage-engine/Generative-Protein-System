@@ -33,19 +33,32 @@ test("parseSubmitBody validates the shape", () => {
   assert.equal(parseSubmitBody({ name: "x", command: "echo hi" }).command, "echo hi");
 });
 
-test("the sbatch header is prepended with defaults applied, caller last", () => {
+test("the sbatch header follows the shebang, with defaults applied, caller last", () => {
   const input = parseSubmitBody({ name: "run", script: "#!/bin/bash\necho hi\n" });
   const paths = jobPaths("~/gps/p1", "cjob-x");
   const script = buildSbatchScript(input, ENDPOINT, { partition: "a800" }, paths, "cjob-x");
-  const header = script.split("\n").slice(0, 6).join("\n");
+  const lines = script.split("\n");
+  // sbatch validates the FIRST line as the interpreter line.
+  assert.equal(lines[0], "#!/bin/bash");
+  const header = lines.slice(0, 7).join("\n");
   assert.match(header, /#SBATCH --job-name=cjob-x/);
   assert.match(header, /#SBATCH --output=~\/gps\/p1\/\.gps-jobs\/cjob-x\/stdout/);
   assert.match(header, /#SBATCH --partition=a800/); // binding default wins over endpoint
   assert.match(header, /#SBATCH --time=2:00:00/); // endpoint default when none
-  assert.match(script, /\n\n#!\/bin\/bash/);
+  // The caller's shebang moved in front instead of being duplicated.
+  assert.equal(script.match(/#!\//g)?.length, 1);
+  assert.match(script, /\n\necho hi\n$/);
   // an explicit caller partition beats every default
   const own = buildSbatchScript({ ...input, partition: "cpu" }, ENDPOINT, { partition: "a800" }, paths, "cjob-x");
   assert.match(own, /#SBATCH --partition=cpu/);
+});
+
+test("a script with no shebang gets #!/bin/bash supplied", () => {
+  const input = parseSubmitBody({ name: "run", script: "echo hi\n" });
+  const paths = jobPaths("~/gps/p1", "cjob-y");
+  const script = buildSbatchScript(input, ENDPOINT, {}, paths, "cjob-y");
+  assert.match(script, /^#!\/bin\/bash\n#SBATCH --job-name=cjob-y\n/);
+  assert.match(script, /\n\necho hi\n$/);
 });
 
 test("a slurm submit uploads the script then sbatch-parses it — one row", async () => {
@@ -67,7 +80,7 @@ test("a slurm submit uploads the script then sbatch-parses it — one row", asyn
   assert.equal(job.remoteJobId, "4242");
   assert.equal(job.state, "pending");
   assert.equal(job.kind, "slurm");
-  assert.match(job.script ?? "", /^#SBATCH --job-name=cjob-/);
+  assert.match(job.script ?? "", /^#!\/bin\/bash\n#SBATCH --job-name=cjob-/);
   assert.match(job.remoteDir ?? "", /\.gps-jobs\/cjob-/);
   assert.equal((await store.listComputeJobs("p1")).length, 1);
   assert.equal(ssh.calls.length, 3);
