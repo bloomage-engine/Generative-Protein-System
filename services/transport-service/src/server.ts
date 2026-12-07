@@ -17,7 +17,13 @@ import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import { posix } from "node:path";
 import { Readable } from "node:stream";
-import { createInMemoryRecordStore, sessionWorktreeId, type Session } from "@gps/record";
+import {
+  createInMemoryRecordStore,
+  DEFAULT_WORKTREE_ID,
+  sessionWorktreeId,
+  type Project,
+  type Session,
+} from "@gps/record";
 import type {
   AttachmentRef,
   FileContent,
@@ -225,15 +231,44 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     ...(backend.mcpProbe ? { probe: backend.mcpProbe } : {}),
     workspaceRoot: (projectId, worktreeId) =>
       localWorkspace(process.env, projectId, worktreeId).toAgentPath(""),
+    // A catalog write must reach the NEXT turn: the dsh child mounts its MCP
+    // plugins at launch, so a cached environment keeps the old tool list (a
+    // server added here was invisible until a model switch or a restart). Drop
+    // the caller's environments now; the next acquisition rebuilds with the new
+    // rows.
+    releaseEnvironments: releaseAllEnvironments,
   });
 
   // -- Project / Session / Run record surface --------------------------------
+  /**
+   * Give a NEW Project its runtime layout right away (dsh: the research
+   * directories + `PROJECT.md`). Without this the workspace stays empty until
+   * the first turn's `agent/session-start` scaffold, so the first message could
+   * not `@`-reference anything. Best-effort: a runtime that owns no layout, a
+   * NullWorkspace deployment, or a filesystem error must not fail the create.
+   */
+  const prepareProjectWorkspace = async (project: Project): Promise<void> => {
+    if (backend.prepareProject === undefined) return;
+    try {
+      const root = localWorkspace(process.env, project.id, DEFAULT_WORKTREE_ID).toAgentPath("");
+      if (root === "") return;
+      await backend.prepareProject({
+        project: { id: project.id, name: project.name, createdAt: project.createdAt },
+        root,
+      });
+    } catch (err) {
+      console.error(`[transport-service] preparing the workspace for "${project.id}" failed`, err);
+    }
+  };
+
   app.post("/api/projects", async (request, reply) => {
     const body = (request.body ?? {}) as { name?: unknown };
     if (typeof body.name !== "string" || body.name.trim() === "") {
       return reply.code(400).send({ error: "name is required" });
     }
-    return reply.code(201).send({ project: await directory.createProject(body.name.trim()) });
+    const project = await directory.createProject(body.name.trim());
+    await prepareProjectWorkspace(project);
+    return reply.code(201).send({ project });
   });
 
   app.get("/api/projects", async (request) => {

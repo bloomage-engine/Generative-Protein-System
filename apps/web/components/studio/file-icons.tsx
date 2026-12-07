@@ -8,6 +8,7 @@ import {
   CalendarClock,
   File,
   FileCode2,
+  FileSpreadsheet,
   FileText,
   Folder,
   FolderOpen,
@@ -15,7 +16,7 @@ import {
   Palette,
   Server,
 } from "lucide-react";
-import { isImageFile, isStructureFile, type FileKind } from "./file-utils";
+import { isImageFile, isStructureFile, isTabularFile, type FileKind } from "./file-utils";
 
 export function fileIcon(kind: FileKind): ReactNode {
   switch (kind) {
@@ -31,6 +32,8 @@ export function fileIcon(kind: FileKind): ReactNode {
       return <Atom className="size-3.5 text-violet-500" />;
     case "image":
       return <Image className="size-3.5 text-rose-500" />;
+    case "table":
+      return <FileSpreadsheet className="size-3.5 text-teal-600 dark:text-teal-400" />;
     default:
       return <File className="size-3.5 text-muted-foreground" />;
   }
@@ -81,6 +84,9 @@ export function fileIconForName(
   }
   if (isImageFile(name)) {
     return <Image className="size-4 shrink-0 text-rose-500" />;
+  }
+  if (isTabularFile(name)) {
+    return <FileSpreadsheet className="size-4 shrink-0 text-teal-600 dark:text-teal-400" />;
   }
   return <File className="text-muted-foreground size-4 shrink-0" />;
 }

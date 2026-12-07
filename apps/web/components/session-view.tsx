@@ -1,17 +1,20 @@
 "use client";
 
-import { memo, type FC } from "react";
+import { memo, useMemo, type FC } from "react";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import {
   TransportApiProvider,
   WorkspaceApiProvider,
   WorkspaceOpenProvider,
+  refreshWorkspaceRoot,
   useTransport,
   useTransportApi,
+  useWorkspaceApi,
 } from "@gps/transport-client";
 import { StudioShell } from "./studio/shell";
 import { FrontendBridge } from "./assistant-ui/frontend-bridge";
 import { ComposerInsertProvider } from "./assistant-ui/composer-insert";
+import { ComposerStopProvider } from "./assistant-ui/composer-stop";
 import { useStudioStore, activeStructurePath } from "@/store/studio-store";
 
 /**
@@ -75,6 +78,7 @@ const Session = memo(function Session({
   sessionId: string;
 }) {
   const { api } = useTransportApi();
+  const workspace = useWorkspaceApi();
   const runtime = useTransport({
     api,
     scope: { projectId, worktreeId },
@@ -83,18 +87,32 @@ const Session = memo(function Session({
     // The status bar's metrics come from the record; a finished run is the
     // signal to refetch. Read the store imperatively so this component — which
     // must never re-render — takes no store subscription.
-    onFinish: () => useStudioStore.getState().bumpRunsRevision(),
+    onFinish: () => {
+      useStudioStore.getState().bumpRunsRevision();
+      // The agent writes into this workspace, so the shared root listing (file
+      // tree, availability chip, and the composer's `@` picker) is stale the
+      // moment the turn ends — revalidate it without waiting for a reload.
+      refreshWorkspaceRoot(workspace.api, { projectId, worktreeId });
+    },
   });
   const openFile = useStudioStore((s) => s.openFile);
+  // Stable identity: the composer's stop handler reads the scope through this
+  // context, and a new object on every render would re-render every consumer.
+  const stopScope = useMemo(
+    () => ({ api, projectId, worktreeId, threadId: sessionId }),
+    [api, projectId, worktreeId, sessionId],
+  );
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <FrontendBridge />
-      <ComposerInsertProvider>
-        <WorkspaceOpenProvider onOpen={(ref) => openFile(ref.workspacePath, ref.name)}>
-          <StudioShell projectId={projectId} />
-        </WorkspaceOpenProvider>
-      </ComposerInsertProvider>
+      <ComposerStopProvider scope={stopScope}>
+        <ComposerInsertProvider>
+          <WorkspaceOpenProvider onOpen={(ref) => openFile(ref.workspacePath, ref.name)}>
+            <StudioShell projectId={projectId} />
+          </WorkspaceOpenProvider>
+        </ComposerInsertProvider>
+      </ComposerStopProvider>
     </AssistantRuntimeProvider>
   );
 });

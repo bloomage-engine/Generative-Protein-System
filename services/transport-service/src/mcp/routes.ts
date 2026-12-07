@@ -6,7 +6,7 @@
  */
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { RecordStore } from "@gps/record";
-import type { McpServerDraft, McpServerSettings } from "@gps/transport";
+import type { McpServerDraft, McpServerSettings, Principal } from "@gps/transport";
 import { isSafeProjectId } from "../worktree/paths.js";
 import { normalizeServer } from "./codec.js";
 import { probeMcpServer, type McpProber } from "./probe.js";
@@ -30,6 +30,23 @@ export interface McpRouteDeps {
   workspaceRoot?: (projectId: string, worktreeId: string) => string;
   /** Test seam: shorten the probe deadline. */
   probeTimeoutMs?: number;
+  /**
+   * Drop cached environments after a catalog write. The dsh child mounts its MCP
+   * plugins at launch, so an existing environment keeps the OLD tool list until
+   * it is rebuilt — without this, a saved server only appears after a model
+   * switch or a service restart.
+   */
+  releaseEnvironments?: (principal: Principal) => Promise<void>;
+}
+
+/** Rebuild the next turn's environment, best-effort (a write already landed). */
+async function releaseAfterWrite(deps: McpRouteDeps, principal: Principal): Promise<void> {
+  if (!deps.releaseEnvironments) return;
+  try {
+    await deps.releaseEnvironments(principal);
+  } catch (err) {
+    console.error("[transport-service] releasing environments after an MCP change failed", err);
+  }
 }
 
 function canManage(principal: { local: boolean; roles: readonly string[] }): boolean {
@@ -94,7 +111,9 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpRouteDeps): voi
       const parsed = normalizeServer(draft, undefined);
       if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
       await validateProjectScope(deps.records, parsed.value);
-      return reply.code(201).send({ server: await createMcpServer(deps.settingsPath, body) });
+      const server = await createMcpServer(deps.settingsPath, body);
+      await releaseAfterWrite(deps, principal);
+      return reply.code(201).send({ server });
     } catch (err) {
       const mapped = sendError(reply, err);
       if (mapped) return mapped;
@@ -114,7 +133,9 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpRouteDeps): voi
       const parsed = normalizeServer({ ...body, id }, existing);
       if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
       await validateProjectScope(deps.records, parsed.value);
-      return { server: await updateMcpServer(deps.settingsPath, id, body) };
+      const server = await updateMcpServer(deps.settingsPath, id, body);
+      await releaseAfterWrite(deps, principal);
+      return { server };
     } catch (err) {
       const mapped = sendError(reply, err);
       if (mapped) return mapped;
@@ -128,6 +149,7 @@ export function registerMcpRoutes(app: FastifyInstance, deps: McpRouteDeps): voi
     const { id } = request.params as { id: string };
     try {
       await deleteMcpServer(deps.settingsPath, id);
+      await releaseAfterWrite(deps, principal);
       return { ok: true };
     } catch (err) {
       const mapped = sendError(reply, err);

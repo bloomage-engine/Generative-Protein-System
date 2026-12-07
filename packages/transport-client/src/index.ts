@@ -1,6 +1,6 @@
 "use client";
 
-export { useTransport, type UseTransportOptions } from "./use-transport.js";
+export { abortRun, useTransport, type UseTransportOptions } from "./use-transport.js";
 export {
   scopeBody,
   scopeQuery,
@@ -40,6 +40,7 @@ export {
 export {
   DEFAULT_WORKSPACE_API,
   WorkspaceApiProvider,
+  refreshWorkspaceRoot,
   useWorkspaceApi,
   WorkspaceRequestError,
   isWorkspaceUnavailable,

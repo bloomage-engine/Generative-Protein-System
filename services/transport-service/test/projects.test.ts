@@ -417,3 +417,66 @@ test("deleting a Project recycles its workspace and releases its environment", a
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+/**
+ * A NEW Project is prepared with the runtime's layout at CREATE time. The dsh
+ * child plugin only scaffolds at `agent/session-start` (after the first turn),
+ * so a fresh Project's workspace — and therefore the composer's `@` picker —
+ * was empty until the agent had already run.
+ */
+test("POST /api/projects prepares the workspace with the runtime's layout", async () => {
+  const root = await mkdtemp(join(tmpdir(), "project-root-"));
+  const previous = process.env.PROJECT_ROOT;
+  process.env.PROJECT_ROOT = root;
+  try {
+    const prepared: { id: string; name: string; root: string }[] = [];
+    const backend: Backend = {
+      ...backendWith(createInMemoryRecordStore()),
+      prepareProject: ({ project, root: workspaceRoot }) => {
+        prepared.push({ id: project.id, name: project.name, root: workspaceRoot });
+      },
+    };
+    await withServer(backend, async (base) => {
+      const created = await fetch(`${base}/api/projects`, {
+        method: "POST",
+        headers: json,
+        body: JSON.stringify({ name: "Prepared Project" }),
+      });
+      assert.equal(created.status, 201);
+      const { project } = (await created.json()) as { project: Project };
+      assert.deepEqual(prepared, [
+        { id: project.id, name: "Prepared Project", root: join(root, project.id) },
+      ]);
+    });
+  } finally {
+    if (previous === undefined) delete process.env.PROJECT_ROOT;
+    else process.env.PROJECT_ROOT = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a failing prepareProject still creates the Project (best-effort)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "project-root-"));
+  const previous = process.env.PROJECT_ROOT;
+  process.env.PROJECT_ROOT = root;
+  try {
+    const backend: Backend = {
+      ...backendWith(createInMemoryRecordStore()),
+      prepareProject: () => {
+        throw new Error("layout exploded");
+      },
+    };
+    await withServer(backend, async (base) => {
+      const created = await fetch(`${base}/api/projects`, {
+        method: "POST",
+        headers: json,
+        body: JSON.stringify({ name: "Still Created" }),
+      });
+      assert.equal(created.status, 201);
+    });
+  } finally {
+    if (previous === undefined) delete process.env.PROJECT_ROOT;
+    else process.env.PROJECT_ROOT = previous;
+    await rm(root, { recursive: true, force: true });
+  }
+});

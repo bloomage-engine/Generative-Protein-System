@@ -1,4 +1,5 @@
 import { Script } from "molstar/lib/mol-script/script.js";
+import { Loci } from "molstar/lib/mol-model/loci";
 import type { Structure, StructureElement } from "molstar/lib/mol-model/structure";
 import {
   MolqlError,
@@ -27,6 +28,11 @@ export { MolqlError } from "./directive.js";
 /** True when a structure is loaded well enough for `Script.toLoci` to run. */
 function isReady(structure: Structure | undefined): structure is Structure {
   return !!structure && structure.units.length > 0;
+}
+
+/** True when a compiled selection covers no atoms (an expression that matched nothing). */
+function isEmptyLoci(loci: StructureElement.Loci): boolean {
+  return Loci.isEmpty(loci);
 }
 
 /** Compile a MolQL expression against a structure; throws `MolqlError` on bad syntax. */
@@ -145,6 +151,18 @@ export async function applyMolqlSelection(
       }
       throw retryErr;
     }
+  }
+
+  // An EMPTY selection is not a highlight: `selectOnly` would CLEAR the
+  // selection, and `focusLoci` fits a zero-radius sphere at the world origin —
+  // the camera dives into the protein with nothing highlighted. Report it
+  // BEFORE touching the viewer, so the agent learns the expression matched
+  // nothing and the current view survives.
+  if (isEmptyLoci(loci)) {
+    throw new MolqlError(
+      "That selection matched no atoms in the open structure; nothing was highlighted.",
+      "EMPTY",
+    );
   }
 
   if ((options.mode ?? "select") === "highlight") target.highlight(loci);

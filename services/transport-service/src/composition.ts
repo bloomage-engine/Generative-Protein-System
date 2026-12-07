@@ -67,6 +67,13 @@ export interface Backend {
    * Absent when the runtime has no editable model config.
    */
   models?: RuntimeModelAdmin;
+  /**
+   * Prepare a NEW Project's workspace with the runtime's own layout (dsh: the
+   * research directories + `PROJECT.md`). Called by `POST /api/projects`, so the
+   * first message already has files to reference. Absent when the runtime owns
+   * no layout.
+   */
+  prepareProject?: RuntimePlugin["prepareProject"];
   /** The deployment settings file the `/api/settings` routes read and write. */
   settingsPath?: string;
   /**
@@ -333,6 +340,7 @@ async function localBackend(
     },
     capabilities: plugin.factory.capabilities,
     ...(plugin.models === undefined ? {} : { models: plugin.models(env) }),
+    ...(plugin.prepareProject === undefined ? {} : { prepareProject: plugin.prepareProject }),
     settingsPath,
   };
 }

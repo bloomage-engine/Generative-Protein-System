@@ -116,6 +116,13 @@ export function loadMolstar(): Molstar {
   return cachedMolstar;
 }
 
+/** The single data block a trajectory is built from (CIF files hold a list). */
+function firstFrame(file: { blocks?: readonly unknown[] } | undefined): any {
+  const frame = file?.blocks?.[0];
+  if (!frame) throw new Error("the structure file has no data block");
+  return frame;
+}
+
 /** Parse a structure file into a molstar `Structure`. */
 export async function parseStructure(
   m: Molstar,
@@ -127,13 +134,19 @@ export async function parseStructure(
     const trajectory = await m.trajectoryFromPDB(parsed.result).run();
     return m.Structure.ofModel(trajectory.representative);
   }
+  // A CIF parse yields a CifFile (`{ blocks: CifFrame[] }`), while the
+  // trajectory builder takes ONE frame. Passing the file made every mmCIF tool
+  // call die inside molstar (`Cannot read properties of undefined (reading
+  // 'atom_site')`) — the routes answered a bare "Internal Server Error".
   if (kind === "mmcif") {
     const parsed = await m.parseCifText(new TextDecoder().decode(data)).run();
-    const trajectory = await m.trajectoryFromMmCIF(parsed.result).run();
+    const frame = firstFrame(parsed.result);
+    const trajectory = await m.trajectoryFromMmCIF(frame).run();
     return m.Structure.ofModel(trajectory.representative);
   }
   const parsed = await m.parseCifBinary(data).run();
-  const trajectory = await m.trajectoryFromMmCIF(parsed.result).run();
+  const frame = firstFrame(parsed.result);
+  const trajectory = await m.trajectoryFromMmCIF(frame).run();
   return m.Structure.ofModel(trajectory.representative);
 }
 

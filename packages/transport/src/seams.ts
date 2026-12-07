@@ -52,6 +52,7 @@ export type {
   RuntimeModelProvider,
   RuntimeModelSelection,
   RuntimePlugin,
+  RuntimeProjectInit,
   RuntimeProviderDraft,
 } from "./runtime.js";
 

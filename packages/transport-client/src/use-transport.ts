@@ -151,7 +151,7 @@ export function useTransport(options: UseTransportOptions = {}): AssistantRuntim
       // The local cancel only aborts this fetch; the runtime still needs telling
       // so the harness stops the turn (otherwise the next message queues behind
       // it). Best-effort: a failed request must not block the UI from settling.
-      void requestAbort(base, scope).catch((err: unknown) => {
+      void abortRun(base, scope).catch((err: unknown) => {
         console.warn("[transport-client] abort request failed", err);
       });
       // Drop out of `running`: the aborted run sends no terminal frame, so the
@@ -307,12 +307,36 @@ export function useTransport(options: UseTransportOptions = {}): AssistantRuntim
  * POST one run-control abort. The stop button's local `AbortController` only
  * kills the client's SSE fetch; this is what tells the service's adapter to
  * cancel the turn itself.
+ *
+ * EXPORTED because the stop affordance does NOT always have a local stream to
+ * abort: `useAssistantTransportRuntime`'s own `cancel()` only aborts a fetch it
+ * opened in THIS component, so a stop clicked on a thread that is `running`
+ * from a probe/watch snapshot (a reload mid-turn, a remount after a scope
+ * switch) reaches nothing at all and leaves the harness working. The UI calls
+ * this directly so the service always hears the click.
+ *
+ * Deduped for ~1 s per scoped URL: the two callers (this hook's `onCancel` and
+ * the stop button, which calls both `cancelRun()` and this) must not cancel the
+ * same click twice.
  */
-async function requestAbort(base: string, scope: ClientScope): Promise<void> {
-  const res = await fetch(withScope(`${base}/abort`, scope), {
+export async function abortRun(base: string, scope: ClientScope): Promise<void> {
+  const url = withScope(`${base.replace(/\/+$/, "")}/abort`, scope);
+  const now = Date.now();
+  const last = lastAbortAt.get(url);
+  if (last !== undefined && now - last < ABORT_DEDUPE_MS) return;
+  lastAbortAt.set(url, now);
+  if (lastAbortAt.size > 128) {
+    // Bound the map: only entries inside the window can dedupe anything.
+    for (const [key, at] of lastAbortAt) if (now - at >= ABORT_DEDUPE_MS) lastAbortAt.delete(key);
+  }
+  const res = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: "{}",
   });
   if (!res.ok) throw new Error(`abort answered ${res.status}`);
 }
+
+const ABORT_DEDUPE_MS = 1_000;
+/** Scoped abort URL → the last time it was posted (the dedupe window). */
+const lastAbortAt = new Map<string, number>();

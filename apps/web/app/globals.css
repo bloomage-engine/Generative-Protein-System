@@ -44,6 +44,17 @@
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
+  /*
+   * Code surfaces get their OWN token pair (chat markdown, tool args/results).
+   * They used to inherit the surrounding text color, so code inside a dimmed
+   * container — a reasoning body (`text-foreground/50`), an activity step
+   * (`/55`) — rendered as gray on gray in the light appearance: readable size,
+   * unreadable contrast. These reference the theme's own tokens, so a color
+   * theme (html[data-theme=…]) and dark mode both resolve without extra blocks.
+   */
+  --code-bg: var(--muted);
+  --code-fg: var(--foreground);
+  --code-border: var(--border);
   --radius: 0.625rem;
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
@@ -53,6 +64,21 @@
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
   --sidebar-ring: oklch(0.708 0 0);
+}
+
+/*
+ * Code blocks the highlighter could not process (no fence language, or one the
+ * shared shiki instance does not preload) fall back to a plain `<pre>` inside
+ * `.prose`. Tailwind Typography colors that with `--tw-prose-pre-code`, a light
+ * gray meant for its own dark block — near-invisible on the light appearance's
+ * near-white background. Pin the code tokens here at a specificity that wins
+ * regardless of stylesheet order. Shiki's own blocks carry inline
+ * background/color, so they are unaffected.
+ */
+.prose pre:not(.shiki) {
+  color: var(--code-fg);
+  background-color: var(--code-bg);
+  border-color: var(--code-border);
 }
 
 html,

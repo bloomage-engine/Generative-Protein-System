@@ -341,6 +341,19 @@ function loadRoot(api: string, scope: ClientScope): void {
   rootInflight.set(key, pending);
 }
 
+/**
+ * Re-fetch the shared ROOT listing for a scope, outside React.
+ *
+ * A finished run can create files (the agent writes into its workspace), and the
+ * picker, the file tree and the availability chip all read one cached root —
+ * without this the composer's `@` picker kept listing the pre-run snapshot until
+ * a reload. `loadRoot` keeps the last good listing on screen while it
+ * revalidates and skips a duplicate in-flight request, so this is cheap.
+ */
+export function refreshWorkspaceRoot(api: string, scope: ClientScope): void {
+  loadRoot(api, scope);
+}
+
 export interface WorkspaceRoot {
   listing: DirListing | null;
   isLoading: boolean;

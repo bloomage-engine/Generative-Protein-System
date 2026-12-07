@@ -54,8 +54,13 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
       />
     );
   }
+  // No highlighter for this fence (no language, or one the shared instance does
+  // not preload). This `<pre>` sits inside `.prose`, whose own `pre` color is
+  // the typography plugin's LIGHT gray — near-invisible on the light
+  // appearance's near-white background. The code tokens are pinned here the
+  // same way the chat does it.
   return (
-    <pre className="my-4 overflow-x-auto rounded-md border border-border bg-muted p-3 font-mono text-xs leading-5">
+    <pre className="bg-(--code-bg) text-(--code-fg) border-(--code-border) my-4 overflow-x-auto rounded-md border p-3 font-mono text-xs leading-5">
       <code>{code}</code>
     </pre>
   );

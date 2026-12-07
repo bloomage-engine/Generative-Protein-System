@@ -7,14 +7,12 @@ import { ThreadFollowupSuggestions } from "@/components/assistant-ui/elements/fo
 import { Image } from "@/components/assistant-ui/elements/image";
 import { MarkdownText } from "@/components/assistant-ui/elements/markdown-text";
 import { Reasoning } from "@/components/assistant-ui/elements/reasoning.aui";
-import { ReasoningPanel } from "@/components/assistant-ui/elements/reasoning-panel";
-import { buildReasoningTrace } from "@gps/transport-client";
-import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
 import {
-  ToolGroupContent,
-  ToolGroupRoot,
-  ToolGroupTrigger,
-} from "@/components/assistant-ui/elements/tool-group.aui";
+  ActivityReasoningSteps,
+  ActivityRun,
+} from "@/components/assistant-ui/elements/activity-run";
+import { TurnFollowScroll } from "@/components/assistant-ui/elements/turn-follow-scroll";
+import { ToolFallback } from "@/components/assistant-ui/elements/tool-fallback.aui";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
 import { Composer } from "@/components/assistant-ui/elements/composer.aui";
 import { Button } from "@/components/ui/button";
@@ -33,7 +31,6 @@ import {
   SuggestionPrimitive,
   ThreadPrimitive,
   unstable_useThreadMessageIds,
-  useMessageTiming,
   type FileMessagePartComponent,
   type ImageMessagePartComponent,
   type ToolCallMessagePartComponent,
@@ -54,7 +51,9 @@ import { useStudioStore } from "@/store/studio-store";
 import {
   createContext,
   useContext,
-  useMemo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
   useState,
   type ComponentType,
   type FC,
@@ -139,11 +138,26 @@ export const Thread: FC<ThreadProps> = ({
   );
 };
 
+/**
+ * Temporary escape hatch for a client that crashes on the new anchoring:
+ * `?noAnchor=1` restores the previous bottom-anchored scrolling (no top anchor,
+ * no follow hook) without a rebuild, so the browser and the layout can be
+ * bisected. Read after mount so the server and client render the same tree.
+ */
+function useNoAnchorFlag(): boolean {
+  const [noAnchor, setNoAnchor] = useState(false);
+  useEffect(() => {
+    setNoAnchor(new URLSearchParams(window.location.search).has("noAnchor"));
+  }, []);
+  return noAnchor;
+}
+
 const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
   isEmpty,
   autoFocus,
 }) => {
   const { Welcome = ThreadWelcome } = useContext(ThreadComponentsContext);
+  const noAnchor = useNoAnchorFlag();
 
   return (
     <ThreadPrimitive.Root
@@ -155,13 +169,24 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
         ["--composer-padding" as string]: "8px",
       }}
     >
-      {/* Classic chat anchoring: turnAnchor is left at its default "bottom" so
-          the viewport auto-scrolls to follow streamed content (turnAnchor="top"
-          would disable bottom-follow and pin the running turn to the top). */}
+      {/* A new question is pinned to the TOP of this box (turnAnchor="top"),
+          with the reply streaming beneath it; earlier turns stay above and are
+          reachable by scrolling up. TurnFollowScroll restores bottom-follow as
+          the answer grows — the library disables its own follow in top mode.
+          `topAnchorMessageClamp` is the library's anchor math only: the user
+          message is CSS-clamped to 12rem below, so 13rem/13rem means "never
+          over-scroll a message we already clamped". */}
       <ThreadPrimitive.Viewport
         data-slot="aui_thread-viewport"
+        {...(noAnchor
+          ? {}
+          : {
+              turnAnchor: "top",
+              topAnchorMessageClamp: { tallerThan: "13rem", visibleHeight: "13rem" },
+            })}
         className="relative flex flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth"
       >
+        {noAnchor ? null : <TurnFollowScroll />}
         {/* Conversation map: a direct child of the viewport so the rail lands in
             the gutter beside the centered message column. Only present once the
             thread has a turn — its invisible pointer-events overlay would
@@ -189,11 +214,19 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
             <ThreadMessageWindow />
           </div>
 
+          {/* A POSITIONED footer in BOTH layouts, deliberately: the composer's
+              `@`/`/` popovers are `absolute bottom-full`, so they anchor to the
+              nearest positioned ancestor. It used to be `sticky` only when the
+              thread had messages, so in a NEW session (empty thread) the footer
+              was static, the popovers anchored to the scroll viewport instead,
+              and `bottom-full` put them ABOVE it — clipped, i.e. "the @ menu
+              never opens". `relative` is the empty-layout counterpart. */}
           <ThreadPrimitive.ViewportFooter
             className={cn(
               "aui-thread-viewport-footer bg-background flex flex-col gap-4 overflow-visible pb-4 md:pb-6",
-              !isEmpty &&
-                "sticky bottom-0 mt-auto rounded-t-(--composer-radius)",
+              isEmpty
+                ? "relative"
+                : "sticky bottom-0 mt-auto rounded-t-(--composer-radius)",
             )}
           >
             <ThreadScrollToBottom />
@@ -313,54 +346,6 @@ const MessageError: FC = () => {
   );
 };
 
-/**
- * The static-variant reasoning disclosure (assistant-ui "Reasoning" element,
- * step-panel design — docs /elements/reasoning#the-step-panel-design): one
- * titled step per `reasoning` part of the group. Collapsed by default and
- * opened only by the reader; streaming merely styles the trigger (shimmer
- * label, active step). A long step list scrolls inside the panel.
- * The part → step mapping comes from the shared `buildReasoningTrace` so the
- * web app and the examples read the same fields and fallbacks.
- */
-const ReasoningGroupPanel: FC<{ indices: readonly number[] }> = ({
-  indices,
-}) => {
-  const parts = useAuiState((s) => s.message.parts);
-  const status = useAuiState((s) => s.message.status);
-  const trace = useMemo(
-    () =>
-      buildReasoningTrace(
-        indices.flatMap((i) => {
-          const part = parts[i];
-          return part ? [part] : [];
-        }),
-        status,
-      ),
-    [parts, indices, status],
-  );
-  const timing = useMessageTiming();
-  // The disclosure is user-driven: streaming only styles the trigger (shimmer
-  // label / active step), it never opens the panel on its own.
-  const [open, setOpen] = useState(false);
-
-  if (trace.steps.length === 0) return null;
-
-  return (
-    <ReasoningPanel
-      steps={trace.steps}
-      visibleSteps={trace.steps.length}
-      streaming={trace.streaming}
-      open={open}
-      onOpenChange={setOpen}
-      restingLabel={
-        timing?.totalStreamTime
-          ? `Thought for ${Math.round(timing.totalStreamTime / 1000)}s`
-          : "Done thinking"
-      }
-    />
-  );
-};
-
 const AssistantMessage: FC = () => {
   const {
     ToolFallback: ToolFallbackComponent = ToolFallback,
@@ -384,42 +369,35 @@ const AssistantMessage: FC = () => {
       >
         <MessagePrimitive.GroupedParts
           groupBy={groupPartByType({
-            reasoning: ["group-chainOfThought", "group-reasoning"],
-            "tool-call": ["group-chainOfThought", "group-tool"],
+            reasoning: ["group-activity", "group-reasoning"],
+            "tool-call": ["group-activity", "group-tool"],
             "standalone-tool-call": [],
           })}
         >
           {({ part, children }) => {
             switch (part.type) {
-              case "group-chainOfThought":
+              case "group-activity":
+                // ONE header per contiguous activity block, showing the live
+                // action; every step moves inside it (see activity-run.tsx).
                 return (
-                  <div
-                    data-slot="aui_chain-of-thought"
-                    className="flex flex-col gap-2"
-                  >
+                  <ActivityRun indices={part.indices} counts={part.counts}>
                     {children}
-                  </div>
+                  </ActivityRun>
                 );
               case "group-tool":
                 if (ToolGroup) {
                   return <ToolGroup group={part}>{children}</ToolGroup>;
                 }
-                return (
-                  <ToolGroupRoot variant="ghost">
-                    <ToolGroupTrigger
-                      count={part.indices.length}
-                      active={part.status.type === "running"}
-                    />
-                    <ToolGroupContent>{children}</ToolGroupContent>
-                  </ToolGroupRoot>
-                );
+                // Flat: each tool is its own titled row (ToolFallback), so one
+                // click on the activity header reveals every step title.
+                return <div className="flex flex-col gap-1">{children}</div>;
               case "group-reasoning": {
                 if (ReasoningGroup) {
                   return (
                     <ReasoningGroup group={part}>{children}</ReasoningGroup>
                   );
                 }
-                return <ReasoningGroupPanel indices={part.indices} />;
+                return <ActivityReasoningSteps indices={part.indices} />;
               }
               case "text":
                 return <MarkdownText />;
@@ -531,6 +509,59 @@ const UserImagePart: ImageMessagePartComponent = (part) => (
   </div>
 );
 
+/**
+ * The user message body. A very long question (a pasted document) would push
+ * the reply off-screen once it is pinned to the top, so the body is clamped to
+ * `MAX` with a "Show full text" toggle — the height the viewport's anchor math
+ * assumes (13rem) is above it, so the clamp is what the reader sees.
+ */
+const MAX_USER_MESSAGE_HEIGHT = "12rem";
+
+const UserMessageBody: FC = () => {
+  const [expanded, setExpanded] = useState(false);
+  const [tall, setTall] = useState(false);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (el === null || expanded) return;
+    const measure = (): void => setTall(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [expanded]);
+
+  return (
+    <>
+      <div
+        ref={bodyRef}
+        data-slot="aui_user-message-body"
+        className={cn(
+          "aui-user-message-content peer bg-muted text-foreground relative w-full rounded-xl px-4 py-2.5 wrap-break-word empty:hidden",
+          !expanded && tall && "overflow-hidden",
+        )}
+        style={!expanded && tall ? { maxHeight: MAX_USER_MESSAGE_HEIGHT } : undefined}
+      >
+        <MessagePrimitive.Parts
+          components={{ File: UserFilePart, Image: UserImagePart }}
+        />
+      </div>
+      {tall ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="text-muted-foreground ms-auto mt-1 h-6 px-2 text-[11px]"
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? "收起全文" : "显示全文"}
+        </Button>
+      ) : null}
+    </>
+  );
+};
+
 const UserMessage: FC = () => {
   return (
     <MessagePrimitive.Root
@@ -541,11 +572,7 @@ const UserMessage: FC = () => {
       <UserMessageAttachments />
 
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
-        <div className="aui-user-message-content peer bg-muted text-foreground rounded-xl px-4 py-2.5 wrap-break-word empty:hidden">
-          <MessagePrimitive.Parts
-            components={{ File: UserFilePart, Image: UserImagePart }}
-          />
-        </div>
+        <UserMessageBody />
         <div className="aui-user-action-bar-wrapper absolute start-0 top-1/2 -translate-x-full -translate-y-1/2 pe-2 peer-empty:hidden rtl:translate-x-full">
           <UserActionBar />
         </div>

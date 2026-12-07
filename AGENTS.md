@@ -29,7 +29,7 @@ packages/hpc                      @gps/hpc — pure, zero-dependency HPC codec (
 packages/contract-tests          the SHARED seam conformance suites (testPrincipalResolver/testWorkspace/testRuntimeFactory/testAdapterLifecycle/testQuotaPolicy/testResolveSessionKey) every implementation runs, plus the published `sessionState()` fixture a runtime's tests drive (fixtures drift silently otherwise — no test file was type-checked); the OSS reference impls self-test here, the private module and third-party runtimes run the same suites in their CI. Imports the contract from `@gps/transport/seams` (never the kit)
 packages/transport-client         assistant-ui client boundary (single `useTransport` session hook = history probe + standing watch + guarded import; state converter; command catalog + slash-menu / reasoning-trace helpers)
 packages/transport-openclaw       openclaw runtime adapter — owns its OWN launch surface (`GatewayBinding`), factory, capabilities and `runtimePlugins`; ports gateway WS
-packages/transport-dsh            dsh runtime adapter — owns `DshBinding` + factory + `runtimePlugins` (local harness child spawned by @deepseek-ai/dsh-sdk-client, pinned 0.1.5-alpha.1; stdio JSON-RPC). The SDK wire has no command plane, so the adapter answers `/status` and `/new` itself — and reaches the harness's OWN registry (`/compact`, `/plan`, `/goal`, `/feedback`, `/permission`) through `bridge-plugin.ts`, a dependency-free cordis plugin it ships into that child via a per-launch profile patch (`--patch`, a private UNIX socket; docs/adr/0011). The registry is agent-scoped, so a session with no agent yet sends the line as its FIRST PROMPT, which the plugin intercepts at `agent/pre-step` (registry runs it, the step is rejected, the model never sees it) — that is what makes `/plan` and `/goal` work before the first message; while the child is cold the adapter serves a CURATED list of the pinned profile's own commands instead (so the menu is complete from the first page load). A catalog request never starts the child; a user-issued command does. The same `bridge-plugin.ts` also forwards the harness's process-local `agent/assistant-stream` frames (`start`/`chunk`/`end`) as NDJSON over the same bridge socket (`GET /assistant-stream`); the adapter maps `text-delta` / `reasoning-delta` to `stream-text` / `stream-reasoning` and streams a tool call as it is produced (the first `tool-call-delta` adds the part, later deltas grow its args, the assembled block finalizes it), and the durable `assistant/message` finalizes the row (docs/adr/0022). A SECOND dependency-free child plugin (`project-plugin.ts`, docs/adr/0012) rides another per-launch patch: for a real Project (its patch config carries the identity) it lays down the research layout (idempotent, create-only) and keeps the Project Brief `PROJECT.md` current — scaffolded on `agent/session-start` and by a `/project` command (also curated into the cold menu), maintained by the model through `project_update` / `project_log` tools plus a `systemPrompt` section; the record stays authoritative, and the adapter renders its Project identity from `RuntimeInitOptions.project` (the service fills it from `records.getProject`). A THIRD dependency-free child plugin (`cron-plugin.ts`, docs/adr/0017) rides a third per-launch patch: it adds the `schedule_create`/`schedule_list`/`schedule_delete`/`schedule_set_enabled` tools, a `/cron` command (curated into the cold menu) and a `systemPrompt` section that author the same `.gps/cron/` task files the SERVICE scheduler reads — the plugin authors, the service schedules. The adapter also exposes an OPTIONAL skills surface (docs/adr/0020): `skills?`/`installSkill?`/`removeSkill?` scan the harness's ranked skill roots (`<cwd>/.dsh/skills`, `<cwd>/.agents/skills`, `<dshHome>/skills`, `<agentsHome>/skills`) through a pure module (`skills.ts`, the frontmatter codec + rank merge/shadow) WITHOUT starting the child, so a catalog read works while cold; project skills install/remove as `.dsh/skills/<name>/SKILL.md` written through the Workspace seam (containment invariants inherited). The workbench Settings dialog's Skills tab drives it over `/api/skills*` — global roots are read-only, the active Project's own skills are installable/removable, and a runtime without the surface reports unavailable. A FIFTH dependency-free child plugin (`hpc-plugin.ts`, docs/adr/0024) rides a fourth per-launch patch: it registers the five `hpc_*` tools (`hpc_submit`/`hpc_jobs`/`hpc_cancel`/`hpc_logs`/`hpc_files`) and a `systemPrompt` section, and every tool merely FETCHES the service's `/api/hpc/*` — the plugin never touches SSH itself (the service owns remote execution), is mounted only for a real Project, has no `/hpc` command, and gives the agent no binding-write. A SIXTH dependency-free child plugin (`worktree-plugin.ts`, docs/adr/0025) rides a fifth per-launch patch: it registers the `worktree_*` tools (`worktree_list`/`worktree_create`/`worktree_remove`), a `/worktree` command (curated into the cold menu) and a `systemPrompt` section naming the active worktree, and every tool merely fetches the service's `/api/worktrees*` — the service owns git — so it is mounted only for a real Project and cannot change the agent's own cwd. The adapter ALSO mounts the official `@deepseek-ai/dsh-mcp-client` once per enabled MCP server (global + the active Project's rows) through `mcp-patch.ts` and a child env `GPS_MCP_SECRET_CONFIG` (docs/adr/0026); the config is an `!!js` read of that env, so credentials never enter the patch file, and a runtime-level `mcp` capability tells the workbench whether the active runtime consumes the catalog.
+packages/transport-dsh            dsh runtime adapter — owns `DshBinding` + factory + `runtimePlugins` (local harness child spawned by @deepseek-ai/dsh-sdk-client, pinned 0.1.5-alpha.1; stdio JSON-RPC). The SDK wire has no command plane, so the adapter answers `/status` and `/new` itself — and reaches the harness's OWN registry (`/compact`, `/plan`, `/goal`, `/feedback`, `/permission`) through `bridge-plugin.ts`, a dependency-free cordis plugin it ships into that child via a per-launch profile patch (`--patch`, a private UNIX socket; docs/adr/0011). The registry is agent-scoped, so a session with no agent yet sends the line as its FIRST PROMPT, which the plugin intercepts at `agent/pre-step` (registry runs it, the step is rejected, the model never sees it) — that is what makes `/plan` and `/goal` work before the first message; while the child is cold the adapter serves a CURATED list of the pinned profile's own commands instead (so the menu is complete from the first page load). A catalog request never starts the child; a user-issued command does. The same `bridge-plugin.ts` also forwards the harness's process-local `agent/assistant-stream` frames (`start`/`chunk`/`end`) as NDJSON over the same bridge socket (`GET /assistant-stream`); the adapter maps `text-delta` / `reasoning-delta` to `stream-text` / `stream-reasoning` and streams a tool call as it is produced (the first `tool-call-delta` adds the part, later deltas grow its args, the assembled block finalizes it), and the durable `assistant/message` finalizes the row (docs/adr/0022). A SECOND dependency-free child plugin (`project-plugin.ts`, docs/adr/0012) rides another per-launch patch: for a real Project (its patch config carries the identity) it lays down the research layout (idempotent, create-only) and keeps the Project Brief `PROJECT.md` current — scaffolded on `agent/session-start` and by a `/project` command (also curated into the cold menu), maintained by the model through `project_update` / `project_log` tools plus a `systemPrompt` section. The SAME pure scaffold is exposed as the plugin's optional `RuntimePlugin.prepareProject`, which `POST /api/projects` calls (best-effort, with the Project's `main` agent-side root), so a new Project's workspace — and therefore the composer's `@` picker — has `PROJECT.md` and the research directories BEFORE the first message instead of only after the first turn's session-start scaffold; the record stays authoritative, and the adapter renders its Project identity from `RuntimeInitOptions.project` (the service fills it from `records.getProject`). A THIRD dependency-free child plugin (`cron-plugin.ts`, docs/adr/0017) rides a third per-launch patch: it adds the `schedule_create`/`schedule_list`/`schedule_delete`/`schedule_set_enabled` tools, a `/cron` command (curated into the cold menu) and a `systemPrompt` section that author the same `.gps/cron/` task files the SERVICE scheduler reads — the plugin authors, the service schedules. The adapter also exposes an OPTIONAL skills surface (docs/adr/0020): `skills?`/`installSkill?`/`removeSkill?` scan the harness's ranked skill roots (`<cwd>/.dsh/skills`, `<cwd>/.agents/skills`, `<dshHome>/skills`, `<agentsHome>/skills`) through a pure module (`skills.ts`, the frontmatter codec + rank merge/shadow) WITHOUT starting the child, so a catalog read works while cold; project skills install/remove as `.dsh/skills/<name>/SKILL.md` written through the Workspace seam (containment invariants inherited). The workbench Settings dialog's Skills tab drives it over `/api/skills*` — global roots are read-only, the active Project's own skills are installable/removable, and a runtime without the surface reports unavailable. A FIFTH dependency-free child plugin (`hpc-plugin.ts`, docs/adr/0024) rides a fourth per-launch patch: it registers the five `hpc_*` tools (`hpc_submit`/`hpc_jobs`/`hpc_cancel`/`hpc_logs`/`hpc_files`) and a `systemPrompt` section, and every tool merely FETCHES the service's `/api/hpc/*` — the plugin never touches SSH itself (the service owns remote execution), is mounted only for a real Project, has no `/hpc` command, and gives the agent no binding-write. A SIXTH dependency-free child plugin (`worktree-plugin.ts`, docs/adr/0025) rides a fifth per-launch patch: it registers the `worktree_*` tools (`worktree_list`/`worktree_create`/`worktree_remove`), a `/worktree` command (curated into the cold menu) and a `systemPrompt` section naming the active worktree, and every tool merely fetches the service's `/api/worktrees*` — the service owns git — so it is mounted only for a real Project and cannot change the agent's own cwd. The adapter ALSO mounts the official `@deepseek-ai/dsh-mcp-client` once per enabled MCP server (global + the active Project's rows) through `mcp-patch.ts` and a child env `GPS_MCP_SECRET_CONFIG` (docs/adr/0026); the config is an `!!js` read of that env, so credentials never enter the patch file, and a runtime-level `mcp` capability tells the workbench whether the active runtime consumes the catalog. Because the child mounts those plugins AT LAUNCH, every `/api/mcp/*` write releases the cached environments (`releaseAfterWrite` in `src/mcp/routes.ts` → the same `releaseAllEnvironments` the model switch uses): without it a saved server stayed invisible until a model switch or a service restart — the tool list is frozen for the child's whole life.
 packages/molstar-viewer             structure preview + Mol* integration. Compiles the agent's MolQL (Mol* `mol-script`) into a Selection and selects/highlights/focuses it, and draws Mol* measurements (label/distance/angle/dihedral/orientation/plane). Entries `./formats`, `./directive` and `./measurement` are molstar-runtime-free (Node-testable); `.` imports molstar and is browser-only (dynamic `ssr:false`). Exposes `MolqlViewer`/`MolqlViewerPanel`, `applyMolqlSelection`, `applyMolqlToolResult`, `parseMolqlToolResult`, `applyMeasurementToolResult`, `parseMeasurementToolResult`, and the path-keyed viewer registry (`setMolqlViewer`/`getMolqlViewer`/`removeMolqlViewer`). Pinned to molstar 5.9.0
 packages/msa-viewer             MSA (multiple sequence alignment) view + interaction (spec docs/superpowers/specs/2026-09-23-msa-viewer-design.md): pure Node-testable codec — ClustalW / Stockholm / aligned-FASTA / unaligned-FASTA / a3m (ColabFold, lowercase insertions stripped) / mmseqs2-`.result` parsers (`./formats`, `sniffFormat`, `isMsaFile`), column statistics + the conservative `isConservedCol` (`./stats`), the `@<project>/<path>/<seqName>@<col>[-<col>]` mention codec (`./mention`), and the grid math — row windowing, span grouping, ruler, band scale, the cost-based plain-text guard (`./grid`); `.` is the React entry — `MsaGrid` (virtualized grid, crosshair, double-click mention, conservation band, conserved/gap column filters), `MsaResultTable` (sortable mmseqs hits with identity/E-value thresholds), `UnalignedList`. Zero deps (react peer), zero molstar
 packages/plugins/molql-shared     the shared MolQL tool logic both agent-side plugins import — the tool descriptions, `createMolqlResult`, the `fetchInteractions`/`fetchMeasurements` service helpers, the mention-label handling (`stripMentionLabel`) and `parseSelectionItem`. Pure, framework-free (Node-testable). Deliberately NOT a root workspace; the plugins list it as a devDependency
@@ -51,6 +51,13 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
 - `npm install` — install all workspaces
 - `npm run dev` — run service (3001) and web (3000) together via concurrently
 - `npm run dev:service` / `npm run dev:web` — individually
+- `npm run start:web -- <port>` — start the PRODUCTION web build so Ctrl+C
+  actually stops it. `npm start -w @gps/web -- -p 3010` chains npm → sh →
+  `next start` → `next-server`; Ctrl+C only reaches the foreground group, so the
+  terminal looks stuck and the port stays bound. `scripts/start-web.mjs` runs
+  the server in its own process group, forwards SIGINT/SIGTERM to the group,
+  then escalates (SIGKILL after 5 s, then frees the port with fuser/lsof for a
+  `next-server` that detached itself).
 - The service runs **dsh**, and **dsh owns model configuration**. Providers,
   credentials, and the default live in `<DSH_HOME>/settings.yaml`
   (`llm-pi-ai.providers.<route>`, `llm-deepseek`, `agent-default-model`) and
@@ -174,7 +181,19 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   `@assistant-ui/react-lexical`, docs/adr/0023), so a mention renders inline as
   an icon+name chip while the wire still carries that directive text; the `@`
   trigger is an Action (not a Directive), leaving the trigger's single
-  selection-override slot to the directory-navigation override.
+  selection-override slot to the directory-navigation override. The trigger is
+  mounted unless the deployment has NO workspace (`browser.unavailable`, i.e. a
+  503): gating it on `items.length > 0` made `@` silently dead in a brand-new
+  Project, whose workspace directory exists but is still empty — the picker now
+  opens and says "No files in this workspace yet." (`Loading files…` while the
+  listing is in flight). Both picker panels (mention AND `/`) also keep the
+  keyboard highlight visible: a `useHighlightReveal` callback ref observes the
+  `aria-selected`/`data-highlighted` flip (the highlight re-renders the ITEM, not
+  the list) and scrolls only that panel — arrowing past the fold used to move
+  the selection onto invisible rows. The shared ROOT listing is revalidated when
+  a run finishes (`refreshWorkspaceRoot` from `useTransport`'s `onFinish`):
+  the agent writes files into its own workspace, so the picker/tree/availability
+  chip would otherwise list the pre-run snapshot until a reload.
   The Project Workspace also carries the scheduled-run files under
   `.gps/cron/` (`<id>.md` + `<id>.log.md`), which the file tree lists
   like any other path; `apps/web/app/api/cron` proxies the `/api/cron*` surface to
@@ -366,7 +385,16 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   queued behind it. The workbench stop button drives this through the `apps/web`
   abort proxy; `useTransport`'s `onCancel` posts it and drops the wire state to
   `idle` (an aborted run sends no terminal frame, and the watch import is gated
-  on that status). The kit ALSO forces the canonical status out of `running`
+  on that status). **The stop BUTTON does not rely on that path alone**: the
+  library's `ThreadRuntime.cancelRun()` only aborts a run request its own
+  `useRunManager` opened in that component, so a thread that renders `running`
+  from a probe/watch snapshot (a reload mid-turn, a remount after a scope
+  switch, a stream that ended early) has a live stop icon and NO local controller
+  — clicking used to do nothing at all and left the harness working. The composer
+  therefore renders `components/assistant-ui/composer-stop.tsx`'s
+  `useComposerStop`, which calls `cancelRun()` AND posts `abortRun()`
+  (`@gps/transport-client`, deduped ~1 s per scoped URL so one click cannot
+  cancel twice). The kit ALSO forces the canonical status out of `running`
   and notifies watchers in `abort()`, so a runtime whose cancel is unavailable
   or slow can never leave the UI wedged at "running"; `useTransport` ignores a
   still-`running` watch snapshot until the service converges, so the two cannot
@@ -390,7 +418,15 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   compiles the expression with `Script.toLoci({expression, language:'mol-script'}, structure)`
   and, by default, applies a PERSISTENT selection (`interactivity.lociSelects.selectOnly`)
   plus a camera focus (`managers.camera.focusLoci`); `mode:"highlight"` uses the
-  transient `lociHighlights.highlightOnly`. `molstar` is pinned exactly `5.9.0`
+  transient `lociHighlights.highlightOnly`. **An EMPTY selection is refused
+  before the viewer is touched** (`MolqlError("EMPTY")`, toast in
+  `lib/frontend-actions/molql.ts`): `selectOnly` on an empty loci CLEARS the
+  selection and `focusLoci` fits a zero-radius sphere at the world origin, which
+  looks exactly like "the camera dove into the protein and nothing is
+  highlighted" with no error. `MolqlViewer.focus` also guards the move: a hidden
+  tab's zero-sized canvas would degenerate the fit, and `extraRadius`/`minRadius`
+  keep a single residue from filling the whole screen. `molstar` is pinned
+  exactly `5.9.0`
   and its skin is imported by the app (which owns `sass`), so the package stays a
   pure `tsc` build and its `./formats` + `./directive` entries stay
   molstar-runtime-free (and thus Node-testable).
@@ -543,6 +579,37 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   conversation pane. No new directive, no service route, no agent-side plugin:
   the agent reads the alignment TEXT from its own cwd; if tools are ever added,
   `parseMsaMention` is the parse rule they reuse.
+
+## Tabular preview (csv / tsv / xlsx)
+
+- **Name-based kind, self-fetch, one grid.** `kindFor` maps `.csv/.tsv/.tab`
+  (delimited) and `.xlsx/.xlsm` (spreadsheet) to `"table"` —
+  `components/studio/renderers/TableRenderer.tsx` (dynamic, `ssr:false`, only
+  from the preview pane) fetches its own bytes (the text hook would treat a
+  spreadsheet as binary and a 413 is retried on the streamed `download=1`
+  variant), and paints a sticky-header grid with a `#` gutter.
+- **The codec is pure and Node-tested.** `lib/tabular.ts`
+  (`test/tabular.test.mjs`): RFC-4180 parsing (quoted commas/newlines, doubled
+  quotes, CRLF), delimiter SNIFFING for `.csv` (Excel exports `;` outside
+  en-US; `.tsv`/`.tab` are tab by name), ragged rows padded to the widest, blank
+  lines skipped, and row/column ceilings (`TABLE_MAX_ROWS`/`TABLE_MAX_COLUMNS`)
+  reported as `truncated`. `sheetToTabular` runs a spreadsheet sheet through the
+  same grid (`Date` → ISO/local-time, numbers/bools stringified).
+- **Rows are windowed, not mounted.** The `<tbody>` holds only the visible slice
+  between two spacer rows (28 px per row), so a 20k-row export cannot put 20k
+  `<tr>` in the DOM — the technique that keeps a real `<table>` (sticky header,
+  browser-sized columns). Row 0 renders as the header and the body is numbered
+  from 2; columns whose non-empty cells are all numeric are right-aligned.
+- **xlsx is the only new dependency** (`read-excel-file/browser`, dynamic import
+  so it never enters the chat/preview bundle). `readXlsxFile` returns every
+  sheet, so a multi-sheet workbook gets a sheet picker; the file is not
+  text-editable (`isTextEditable`), while csv/tsv remain so — the pane's source
+  toggle hands the tab to the text editor and the renderer's own "原始文本"
+  toggle is the read-only raw view.
+- **Opening source before the text loads must not blank the editor.**
+  `TextPreview` seeds its textarea from the fetched text and WAITS for it (a
+  fast toggle used to leave it empty, and a save from an empty editor would have
+  overwritten the file).
 
 ## Architecture rules
 
@@ -749,7 +816,13 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   response` and a 500 (`GET /api/transport/watch … 500 in 302671ms` was the
   tell). `node:http` has no idle deadline; the response is handed over as a
   `ReadableStream`, and cancelling it (tab closed, `useTransport` re-render)
-  destroys the upstream socket. Chrome does NOT close its pooled socket on a
+  destroys the upstream socket. **`requestStream` passes `agent: false`**: Node
+  ≥ 19's GLOBAL agent keeps connections alive, so a hop that idled past the
+  service's `keepAliveTimeout` (Fastify defaults to 72 s) could pick a socket the
+  service was closing at that instant and fail with `Error: aborted` /
+  `code: ECONNRESET` — a send that never reached the adapter (no Run, no log,
+  just a dead click). A fresh loopback connection costs milliseconds.
+  Chrome does NOT close its pooled socket on a
   fetch abort, so the relay must tie the upstream's lifetime to the client
   itself: the WATCH route is the one hop that passes `request.signal` through
   (`hop.signal` → `requestStream`), and without it every abandoned watch leaks
@@ -778,6 +851,49 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   maps the `@assistant-ui` registry). `app/layout.tsx` must wrap children in
   `TooltipProvider`. Don't restyle elements with inline styles — the styling
   stack is Tailwind utility classes.
+- **The message's activity is ONE disclosure, not one per group.**
+  `elements/thread.aui.tsx` groups reasoning + tool-call parts under a single
+  `group-activity` and renders it through `elements/activity-run.tsx`: a header
+  that names the CURRENT action while the turn runs ("Thinking…", "Running
+  bash: …", `paper-search-mcp · search_papers`) and rests as
+  `Thought for 12s · 5 tools` afterwards. Expanding it lists one titled row per
+  step (`Thinking`, `Used tool: bash`), each of which expands to its own body —
+  the previous per-run triggers ("Thinking", "3 tool calls", "Thinking", …)
+  stacked a row per phase and never said what was happening. The header is
+  per MESSAGE, never a thread-wide sticky bar; `lib/activity-label.ts` holds the
+  label rules (pure, `test/activity-label.test.mjs`) and the part statuses the
+  framework derives are what make "running" detectable. Interactive tools stay
+  OUTSIDE the section (`standalone-tool-call`), so an approval/question is never
+  hidden behind a collapse.
+- **A new question starts at the TOP of the thread viewport, then rides the
+  bottom.** `ThreadPrimitive.Viewport` runs `turnAnchor="top"`, so the just-sent
+  question is pinned to the top of the scroll box with the reply streaming
+  beneath it; earlier turns stay above and are reachable by scrolling up (never
+  a thread-wide sticky bar), while opening a Session still lands at the latest.
+  The library DISABLES its own auto-follow in that mode, so
+  `elements/turn-follow-scroll.tsx` pins the bottom itself — which equals the
+  anchor position while the top-anchor reserve still fills the viewport, and
+  becomes a real follow once the answer is taller than the screen. A wheel /
+  touch / paging gesture hands scrolling to the reader for that turn. A very
+  long question is CSS-clamped to 12rem with a "显示全文" toggle
+  (`topAnchorMessageClamp` is 13rem/13rem = "never over-scroll a message we
+  already clamped"). `?noAnchor=1` restores the previous bottom-anchored
+  scrolling for one page load — a diagnostic bisect for a client-side crash (and
+  a way to keep working while the browser is investigated).
+- **Code inside a dimmed markdown container must not inherit the dim color.**
+  Reasoning bodies are `text-foreground/50`, activity steps `/55`; code that
+  inherited those rendered as gray-on-gray in the light appearance. Code
+  surfaces (chat `pre`, inline `code`, the code header, tool
+  args/result blocks) use the `--code-bg` / `--code-fg` / `--code-border`
+  tokens defined in `app/globals.css`'s `:root` (they reference the theme's own
+  `--muted`/`--foreground`, so a color theme and dark mode both resolve).
+  The markdown FILE preview has its own trap: a fence whose language the shared
+  shiki instance does not preload (including NO language at all) falls back to a
+  plain `<pre>` inside `.prose`, and Tailwind Typography colors that with
+  `--tw-prose-pre-code` — a light gray meant for its own dark block, i.e.
+  near-invisible in the light appearance. `.prose pre:not(.shiki)` is therefore
+  pinned to the same code tokens (shiki blocks carry inline colors and are
+  untouched).
 - The assistant-ui Thread only starts a request when the user sends a message;
   history on load is handled by the mount probe in `app/page.tsx` (see wire
   contract above) and by `importExternalState`, so don't add `resumeApi`/

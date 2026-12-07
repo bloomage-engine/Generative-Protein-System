@@ -2,6 +2,7 @@ import type { RuntimePlugin } from "@gps/transport";
 import { createDshRuntimeFactory } from "./adapter.js";
 import { dshLocalBinding } from "./binding.js";
 import { dshModelAdmin } from "./model-config.js";
+import { ensureScaffold } from "./project-scaffold.js";
 
 export { DshRuntimeAdapter, createDshRuntimeFactory } from "./adapter.js";
 export type { DshRuntimeAdapterOptions } from "./adapter.js";
@@ -41,5 +42,13 @@ export const runtimePlugins: RuntimePlugin[] = [
     factory: createDshRuntimeFactory(),
     localBinding: dshLocalBinding,
     models: dshModelAdmin,
+    // A NEW Project gets its layout NOW, not at the first prompt: the workbench
+    // can then `@`-reference `PROJECT.md` in the very first message, instead of
+    // facing an empty workspace until the agent's session-start scaffold runs.
+    // Same idempotent, create-only scaffold the child plugin uses.
+    prepareProject: ({ project, root }) => {
+      if (root === "") return;
+      ensureScaffold(root, project);
+    },
   },
 ];

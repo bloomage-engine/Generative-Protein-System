@@ -153,6 +153,31 @@ function SessionStatusChip() {
     sessionId: activeSessionId,
     revision: runsRevision,
   });
+  // What the NEXT turn will use. The per-run model below is a RECORD of the last
+  // run, so a session that has not turned since a model switch still shows the
+  // old route — reading as "the switch did not apply" when it did. Read the
+  // live default when the popover opens, which is the one place it is shown.
+  const [open, setOpen] = React.useState(false);
+  const [liveRoute, setLiveRoute] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    if (!open) return;
+    let active = true;
+    void fetchModelConfig(DEFAULT_MODELS_API)
+      .then((config) => {
+        if (!active) return;
+        setLiveRoute(
+          config.active === undefined
+            ? "not set"
+            : `${config.active.provider} / ${config.active.model}`,
+        );
+      })
+      .catch(() => {
+        if (active) setLiveRoute("unavailable");
+      });
+    return () => {
+      active = false;
+    };
+  }, [open]);
 
   const usage = metrics?.latest?.usage;
   // Context occupancy is the last request's prompt (uncached input + cache
@@ -177,7 +202,7 @@ function SessionStatusChip() {
     : "—";
 
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button variant="ghost" size="sm" className="h-5 gap-1.5 px-1.5">
           <Activity className="size-3.5 opacity-60" />
@@ -187,7 +212,7 @@ function SessionStatusChip() {
           </span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="center" className="w-72 p-3">
+      <PopoverContent align="center" className="w-80 p-3">
         <div className="text-sm font-semibold">Session</div>
         <dl className="mt-2 grid grid-cols-2 gap-2 text-xs">
           <div>
@@ -204,12 +229,16 @@ function SessionStatusChip() {
             <dt className="text-muted-foreground">Agent</dt>
             <dd>{active?.agentId ?? "—"}</dd>
           </div>
+          <div className="col-span-2">
+            <dt className="text-muted-foreground">Model · next turn</dt>
+            <dd className="break-all">{liveRoute ?? "…"}</dd>
+          </div>
         </dl>
         <div className="mt-3 border-t pt-2 text-sm font-semibold">Token usage</div>
         {metrics && metrics.cumulative.runs > 0 ? (
           <dl className="mt-2 grid grid-cols-2 gap-2 text-xs">
             <div>
-              <dt className="text-muted-foreground">Model</dt>
+              <dt className="text-muted-foreground">Model · last turn</dt>
               <dd className="break-all">{modelLabel}</dd>
             </div>
             <div>

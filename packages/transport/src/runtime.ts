@@ -9,6 +9,7 @@
  * Adding a runtime = adding a package + registering a factory. No core package
  * changes (enforced by CI, see docs/design/implementation-plan.md §5).
  */
+import type { Id } from "@gps/record";
 import type { RuntimeAdapter } from "./types.js";
 
 /**
@@ -49,6 +50,25 @@ export interface RuntimePlugin {
    * provider catalog. A runtime whose models are not editable omits this.
    */
   models?(env: Readonly<Record<string, string | undefined>>): RuntimeModelAdmin;
+  /**
+   * Prepare a NEW Project's Workspace with the runtime's own layout — dsh lays
+   * down the research directories and the `PROJECT.md` brief (docs/adr/0012).
+   *
+   * The service calls this right after `POST /api/projects` so the very FIRST
+   * message can `@`-reference those files: the child plugin only scaffolds at
+   * `agent/session-start`, i.e. after the first turn, which left a brand-new
+   * Project with an empty workspace and an empty file picker. Idempotent and
+   * create-only (a second call over an existing layout changes nothing). A
+   * runtime that owns no layout simply omits it.
+   */
+  prepareProject?(input: RuntimeProjectInit): Promise<void> | void;
+}
+
+/** A Project a runtime prepares a fresh Workspace for (identity from the record). */
+export interface RuntimeProjectInit {
+  readonly project: { readonly id: Id; readonly name: string; readonly createdAt: string };
+  /** The Project's `main` Workspace root, as the agent sees it (empty = none). */
+  readonly root: string;
 }
 
 /** A user-correctable model-configuration refusal (the HTTP route maps it to 400). */

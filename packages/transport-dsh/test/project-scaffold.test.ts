@@ -132,3 +132,25 @@ test("readProjectDocument and writeProjectDocument round-trip the brief", async 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+/**
+ * The runtime PLUGIN exposes the same scaffold as `prepareProject` so the
+ * service can prepare a Project the moment it is created — otherwise a brand-new
+ * Project had an empty workspace (and an empty `@` picker) until the first
+ * turn's `agent/session-start` scaffold ran.
+ */
+test("the plugin's prepareProject scaffolds a new Project's workspace immediately", async () => {
+  const root = await tempRoot();
+  try {
+    const { runtimePlugins } = await import("../src/index.js");
+    const dsh = runtimePlugins.find((plugin) => plugin.runtime === "dsh");
+    assert.ok(dsh?.prepareProject, "the dsh plugin must expose prepareProject");
+    await dsh.prepareProject({ project: META, root });
+    assert.ok(existsSync(join(root, PROJECT_FILE)), "PROJECT.md exists before any prompt");
+    assert.ok(existsSync(join(root, "data", "raw")), "the layout exists before any prompt");
+    // Idempotent: a second call (an existing workspace) changes nothing.
+    await dsh.prepareProject({ project: META, root });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
