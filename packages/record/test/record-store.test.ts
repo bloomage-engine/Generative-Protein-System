@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appendFile, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -220,6 +220,38 @@ test("jsonl store survives a torn final line", async () => {
     assert.deepEqual(
       (await third.listRuns("p1")).map((r) => r.id),
       ["r1"],
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a failed jsonl append does not wedge later writes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gps-record-"));
+  const path = join(dir, "record.jsonl");
+  try {
+    const store = await createJsonlRecordStore(path);
+    await store.createProject(project());
+
+    // Make the log path unwritable (a directory): the next append fails...
+    await rename(path, `${path}.bak`);
+    await mkdir(path);
+    await assert.rejects(
+      () => store.createProject(project({ id: "p2", name: "Other" })),
+      /EISDIR|illegal operation/i,
+    );
+
+    // ...and the queue recovers once the path is writable again, instead of
+    // replaying the old failure for the rest of the process.
+    await rm(path, { recursive: true, force: true });
+    await rename(`${path}.bak`, path);
+    await store.createProject(project({ id: "p2", name: "Other" }));
+
+    const reopened = await createJsonlRecordStore(path);
+    assert.deepEqual(
+      (await reopened.listProjects()).map((p) => p.id),
+      ["p1", "p2"],
+      "the write after the failure reached the log",
     );
   } finally {
     await rm(dir, { recursive: true, force: true });

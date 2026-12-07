@@ -9,10 +9,15 @@
  *
  * Durability: appends are serialized so lines never interleave, and the loader
  * skips a torn final line — the crash semantics are "the last record may be
- * lost, earlier ones survive". Startup compacts the log (one row per entity, via
- * a temp file + rename) so restarts also bound its growth.
+ * lost, earlier ones survive". Startup compacts the log (one row per entity,
+ * via a temp file + rename) so restarts also bound its growth — but ONLY when
+ * the file is still exactly what was loaded: the path can be shared by a
+ * second process (a second desktop launch, a dev server beside the desktop),
+ * and a rewrite from a snapshot that missed its appends would silently drop
+ * them.
  */
-import { appendFile, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import type { Stats } from "node:fs";
 import { dirname, join } from "node:path";
 import type { RecordStore } from "./index.js";
 import type { ComputeJob, Id, Project, Run, Session, PersistedTranscript, Subagent, Worktree } from "./types.js";
@@ -86,23 +91,52 @@ function parseLine(line: string): Row | null {
   }
 }
 
-async function load(path: string, tables: Tables): Promise<boolean> {
-  let raw: string;
+/** What the loaded tables were built against — the compaction safety check. */
+interface LogSnapshot {
+  size: number;
+  mtimeMs: number;
+  /** False when the file changed between the stat and the read (a concurrent append). */
+  stable: boolean;
+}
+
+async function load(path: string, tables: Tables): Promise<LogSnapshot | null> {
+  let before: Stats;
   try {
-    raw = await readFile(path, "utf8");
+    before = await stat(path);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw err;
   }
+  const raw = await readFile(path, "utf8");
   for (const line of raw.split("\n")) {
     const row = parseLine(line);
     if (row) apply(tables, row);
   }
-  return true;
+  // If the file grew between the stat and the read, another process appended a
+  // row this load never saw — the tables are not a complete snapshot.
+  return {
+    size: before.size,
+    mtimeMs: before.mtimeMs,
+    stable: Buffer.byteLength(raw, "utf8") === before.size,
+  };
 }
 
-/** Rewrite the log as one row per entity (temp sibling + rename). */
-async function compact(path: string, tables: Tables): Promise<void> {
+/**
+ * Rewrite the log as one row per entity (temp sibling + rename) — ONLY when the
+ * file is still exactly what was loaded. The log path can be shared by a second
+ * process; rewriting from a stale snapshot would drop every row it appended
+ * after that snapshot was read. A changed size/mtime skips compaction and keeps
+ * the log instead, so the other writer's bytes survive.
+ */
+async function compactIfUnchanged(
+  path: string,
+  tables: Tables,
+  loaded: LogSnapshot,
+): Promise<void> {
+  if (!loaded.stable) return;
+  const current = await statOrNull(path);
+  if (!current || current.size !== loaded.size || current.mtimeMs !== loaded.mtimeMs) return;
+
   const rows: Row[] = [
     ...[...tables.projects.values()].map((v): Row => ({ t: "project", v })),
     ...[...tables.sessions.values()].map((v): Row => ({ t: "session", v })),
@@ -112,7 +146,23 @@ async function compact(path: string, tables: Tables): Promise<void> {
   const body = rows.map((row) => `${JSON.stringify(row)}\n`).join("");
   const tmp = `${path}.tmp`;
   await writeFile(tmp, body, "utf8");
+
+  // Re-check right before the rename: an append that landed while the snapshot
+  // was being written must not be discarded.
+  const again = await statOrNull(path);
+  if (!again || again.size !== loaded.size || again.mtimeMs !== loaded.mtimeMs) {
+    await unlink(tmp).catch(() => {});
+    return;
+  }
   await rename(tmp, path);
+}
+
+async function statOrNull(path: string): Promise<Stats | null> {
+  try {
+    return await stat(path);
+  } catch {
+    return null;
+  }
 }
 
 async function writeFileAtomic(path: string, value: unknown): Promise<void> {
@@ -161,14 +211,19 @@ export async function createJsonlRecordStore(path: string): Promise<RecordStore>
   const tables: Tables = { projects: new Map(), sessions: new Map(), runs: new Map(), worktrees: new Map() };
 
   await mkdir(dirname(path), { recursive: true });
-  const existed = await load(path, tables);
-  if (existed) await compact(path, tables);
+  const loaded = await load(path, tables);
+  if (loaded) await compactIfUnchanged(path, tables, loaded);
 
-  // One append at a time: interleaved writes would corrupt lines.
+  // One append at a time: interleaved writes would corrupt lines. A FAILED
+  // append must not poison the queue — a rejected tail used to make every
+  // later write fail with the OLD error (a transient disk hiccup at startup
+  // disabled the record's writes for the rest of the process). Each caller
+  // still gets its own rejection; the next write is attempted regardless.
   let tail: Promise<void> = Promise.resolve();
   const append = (row: Row): Promise<void> => {
     const line = `${JSON.stringify(row)}\n`;
-    tail = tail.then(() => appendFile(path, line, "utf8"));
+    const attempt = (): Promise<void> => appendFile(path, line, "utf8");
+    tail = tail.then(attempt, attempt);
     return tail;
   };
 
