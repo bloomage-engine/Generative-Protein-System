@@ -21,9 +21,10 @@ Decisions taken with the product owner (2026-12):
 | Concurrent editing | Shared workspace + git auto-commits + stale-save detection. No hard locks. |
 | Session visibility | Strictly private: each member's Sessions and transcripts are visible only to them. |
 | Deployment | Docker Compose on a company intranet, TLS reverse proxy, service loopback-only. |
-| Model credentials | Managed by the administrator; users pick from configured models only. |
+| Model credentials | Company pool configured by the administrator; users pick from configured models. A user may also add their own key for an **approved** provider endpoint (BYO), and the administrator tunes each user's daily points. |
+| Model billing | Points: a fixed daily grant per user, charged per settled run from the run's recorded token usage; daily reset, no carry-over; a deployment-wide daily cap. |
 | Scale | ≤ 20 users, one service process, no resource pool beyond simple quotas. |
-| Isolation of agent processes | bubblewrap filesystem namespaces are **required** (not a later hardening step). |
+| Isolation of agent processes | bubblewrap filesystem namespaces **and** a default-deny network egress allowlist are **required** (not later hardening steps). |
 
 ```
 Browser (colleague, HTTPS)
@@ -44,12 +45,16 @@ services/transport-service-enterprise     ← new workspace package
    ├── SqliteRecordStore (RecordStore) + membership/invite/share/audit tables
    ├── principal-aware RecordDirectory (the one ACL choke point)
    ├── PerUserEnvironmentProvider (LRU pool, per-user DSH_HOME, sandbox launcher)
-   ├── quota policy, auto-committer, internal environment tokens
-   └── admin surface (users, quotas, audit)
+   ├── quota policy, model points ledger + loopback model gateway, auto-committer, environment tokens
+   └── admin surface (users, allowances, usage, audit)
    │
    ▼  spawn (existing dsh adapter, sandboxed)
 dsh child processes (one per user × project × worktree)
 ```
+
+Agent network egress is default-deny at the container boundary (§2), so a
+sandboxed child can reach only the configured model endpoints and the internal
+service.
 
 One process. The module is not a second server: it implements the `Backend`
 contract the service already consumes, so no route, adapter, or web proxy needs
@@ -68,6 +73,15 @@ deploy/
 - The service container publishes **no** port; only the web container is
   reachable from the reverse proxy. The service binds `127.0.0.1:3001` inside
   its container and the web proxy reaches it over the compose network.
+- **Egress is default-deny.** The service container's outbound traffic is
+  constrained by the host firewall / an egress proxy (`deploy/egress.conf`):
+  DNS, the configured model endpoints, and (only if email is enabled) the mail
+  relay are allowed; everything else is dropped. Every dsh child inherits that
+  policy, so a prompt-injected agent cannot upload a Project file to an
+  arbitrary host. A BYO key is accepted only for an endpoint on this list —
+  "bring your own key", not "bring your own endpoint" (§10.6).
+- The **model gateway** (§10.6) is a loopback listener inside the service
+  container; it holds the company provider key and is never published.
 - `GPS_AUTH_SECRET` comes from the environment / secret file, never from the
   image. Rotating it logs every user out (accepted).
 - TLS terminates at the reverse proxy. The deployment is still assumed to be
@@ -96,9 +110,12 @@ users(
 
 - An administrator creates accounts (email, display name, initial password,
   role). The first login forces a password change. Invitations are an
-  alternative path (§5): the invitee sets their own password when accepting.
+  alternative path (§6.1): the invitee sets their own password when accepting.
 - No self-registration. If a future deployment wants it, it is an allowlisted
   company domain plus explicit approval — not part of this design.
+- An account's email is immutable: a changed email is a new account (created
+  and audited by an administrator), never a field edit, so history and
+  ownership cannot silently transfer between people.
 
 ### 3.2 Tokens
 
@@ -114,8 +131,10 @@ users(
   `{ id: userId, tenant: userId, displayName, roles: ['researcher'|'manager'],
   local: false }`. `tenant === id` is already the run-key namespace
   (`${principal.tenant}:${sessionId}` in `server.ts`).
-- Login is rate-limited per IP and per account (5 failures → 15-minute
-  lockout), and every failure is audited.
+- Login answers the same generic `invalid credentials` (same status and
+  timing) whether or not the email exists, so it cannot be used to discover
+  accounts. It is rate-limited per IP and per account (5 failures →
+  15-minute lockout), and every failure is audited.
 - CSRF: state-changing calls are POST + SameSite=Lax, CORS stays
   `origin: false`, and the service checks `Origin`/`Referer` against the
   configured web origin when present.
@@ -146,12 +165,13 @@ implement authentication itself.
 
 | System role | `Principal.roles` | Additional capability |
 |---|---|---|
-| user | `["researcher"]` | create Projects, run agents, act on Projects where they are a member |
-| admin | `["researcher","manager"]` | create/disable accounts, edit deployment settings, MCP catalog, HPC endpoints, model providers, view audit; list every Project's metadata and administer its membership/lifecycle. Reading a Project's content still requires joining it (audited). |
+| user | `["researcher"]` | create Projects, run agents, act on Projects where they are a member; use the company model pool or their own key (BYO) |
+| admin | `["researcher","manager"]` | create/disable accounts, edit deployment settings, MCP catalog, HPC endpoints, model providers and prices, set daily points and view usage, view audit; list every Project's metadata and administer its membership/lifecycle. Reading a Project's content still requires joining it (audited). |
 
 `manager` alone never grants Project file access; Project access comes from
 membership (§4). An admin who needs to inspect a Project adds themselves as a
-member (audited) — except for the read-only admin listing described in §4.5.
+member (audited) — the all-Project metadata listing is the only admin-wide
+read (§5.2).
 
 ## 4 Storage and data model
 
@@ -232,8 +252,50 @@ audit(
   actor_id TEXT,
   action TEXT NOT NULL,
   target TEXT,
-  detail TEXT
+  detail TEXT                          -- IDs and outcomes only, never payloads
 );
+
+model_prices(                          -- current points per 1k tokens (admin)
+  provider TEXT NOT NULL,
+  model    TEXT NOT NULL,
+  input_points_per_1k  INTEGER NOT NULL,
+  output_points_per_1k INTEGER NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (provider, model)
+);
+
+user_allowances(                       -- per-user daily model allowance
+  user_id      TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  daily_points INTEGER NOT NULL DEFAULT 100,  -- 0 = company pool disabled
+  updated_by   TEXT,
+  updated_at   TEXT NOT NULL
+);
+
+user_byo_providers(                    -- "use my key for this provider"
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  provider   TEXT NOT NULL,
+  enabled_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, provider)
+);
+
+usage_ledger(                          -- one row per settled run
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id       TEXT NOT NULL,
+  day           TEXT NOT NULL,         -- YYYY-MM-DD, deployment timezone
+  session_id    TEXT,
+  run_id        TEXT,
+  provider      TEXT NOT NULL,
+  model         TEXT NOT NULL,
+  input_tokens       INTEGER NOT NULL DEFAULT 0,  -- uncached input
+  cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens      INTEGER NOT NULL DEFAULT 0,
+  points        INTEGER NOT NULL,      -- charged (snapshot: prices may change)
+  channel       TEXT NOT NULL CHECK (channel IN ('pool','byok')),
+  at            TEXT NOT NULL
+);
+CREATE INDEX usage_ledger_day      ON usage_ledger(day);
+CREATE INDEX usage_ledger_user_day ON usage_ledger(user_id, day);
 ```
 
 `session_owners` is a separate table on purpose: `packages/record`'s `Session`
@@ -322,7 +384,10 @@ member.
 | Rename/archive Project, member management, share links, transfer ownership | | | ✓ | ✓ |
 | Delete Project | | | ✓ | ✓ |
 | All-Project metadata list (name, owner, members), audit | | | | ✓ |
-| Deployment settings, model providers/credentials, MCP catalog, HPC endpoints, user management | | | | ✓ |
+| Deployment settings, model providers/credentials and prices, MCP catalog, HPC endpoints, user management | | | | ✓ |
+| Set daily points, grant bonus points, view usage reports, company cap | | | | ✓ |
+| Use the company model pool (points) | ✓ | ✓ | ✓ | ✓ |
+| Add a personal key for an approved provider (BYO) | ✓ | ✓ | ✓ | ✓ |
 | Personal default model selection | ✓ (own home) | ✓ | ✓ | ✓ |
 
 The bootstrap `project-default` special case (cannot rename/archive/delete)
@@ -343,7 +408,7 @@ app.get("/api/projects", { config: { access: "user" } }, handler);
 An undeclared route **fails at startup** (the process refuses to boot), which
 is stronger than a runtime 403 and catches new routes in tests. `public` is
 allowlisted to the login endpoint and static assets; `internal` is the
-loopback-only environment surface (§8.3). The hook and the route-iteration test
+loopback-only environment surface (§8.4). The hook and the route-iteration test
 live in the enterprise module; single-user installs register no hook.
 
 Authentication itself is unchanged: the existing global `preHandler` resolves
@@ -397,8 +462,27 @@ process-wide map keyed by `(projectId, worktreeId)`, with an unscoped
 leaks one user's open file to another user's agent and lets two users in the
 same Project overwrite each other's context. The key becomes
 `(principal.tenant, projectId, worktreeId)`; the agent-side tool's unscoped
-read is resolved from its environment token (§8.3), never from a global
+read is resolved from its environment token (§8.4), never from a global
 newest report. The same audit applies to any future in-memory UI context.
+
+### 5.8 Revocation takes effect mid-flight
+
+Removing a member, downgrading a role, disabling an account, or deleting one
+must not wait for the next request:
+
+- New requests are refused immediately: the resolver rejects a bumped
+  `token_version`, and the directory's `roleOn` returns `null`.
+- Active runs of the affected user in that Project are aborted through the
+  existing Session-scoped abort; the Run settles `aborted`.
+- The settle pipeline re-checks membership before notifying watchers, so a
+  late chunk from a removed user cannot reach the UI; the Run is persisted as
+  `aborted`.
+- The user's open watch streams for that Project are closed; the workbench
+  shows the Project as unavailable.
+- The cached environment is released (and its dsh child stopped).
+- Scheduled tasks authored by the user are skipped at dispatch (§10.4).
+- Downloads already completed cannot be recalled; existing copies stay with
+  their recipients (stated, not solvable).
 
 ## 6 Sharing
 
@@ -414,7 +498,11 @@ invitation) sees pending invites in the workbench and accepts or declines:
 `GET /api/invites`, `POST /api/invites/:inviteId/accept`,
 `POST /api/invites/:inviteId/decline`. Acceptance inserts `project_members`
 with the invite's role (an existing membership is never downgraded), marks the
-row accepted, and audits it.
+row accepted, and audits it. The whole redemption is one transaction that
+re-checks status, expiry, role, and remaining uses, and it is idempotent —
+accepting twice returns the same membership instead of duplicating or failing.
+An email invite is bound to the verified email; any other account sees it as
+not found.
 
 ### 6.2 Share links
 
@@ -440,9 +528,9 @@ links are not offered.
   first.
 - `POST /api/projects/:id/transfer { userId }` — transactional: the old owner
   becomes `editor`, the target becomes `owner`.
-- Every change writes an `audit` row and bumps nothing else — sessions,
-  environments and running agents of the Project are unaffected (a removed
-  member's cached environment is released on the next acquire).
+- Every change writes an `audit` row. Removing or downgrading a member also
+  cancels that user's runs and closes their streams (§5.8); other members'
+  Sessions and environments are unaffected.
 
 ## 7 Concurrent editing
 
@@ -532,8 +620,10 @@ filesystem: `ls ..` / `rm -rf` do not use the API.
 ### 8.3 Filesystem sandbox — bubblewrap
 
 Each environment's dsh child is spawned inside its own mount + PID + IPC + UTS
-namespace, keeping the **network namespace shared** (the harness needs the LLM
-endpoint and the service):
+namespace. The network namespace stays shared (the harness needs the model
+endpoint and the loopback service), but outbound traffic is constrained by the
+deployment's default-deny egress allowlist (§2): the namespace hides the
+filesystem, the egress policy bounds the network.
 
 ```
 bwrap --die-with-parent \
@@ -592,20 +682,25 @@ own. Every environment receives a short-lived signed token:
 
 in `GPS_SERVICE_TOKEN`. The resolver maps it to the owning user's `Principal`
 and rejects it when the request's claimed Project/Worktree differs from the
-token's, so it cannot be replayed against another Project. Because the service
-is loopback-only, the token never crosses the network boundary. It is visible
-to the agent (it is its own environment), but it confers exactly the owning
-user's own permissions — no escalation.
+token's, so it cannot be replayed against another Project. The same token
+authenticates the child to the loopback model gateway (§10.6). Because the
+service is loopback-only, the token never crosses the network boundary. It is
+visible to the agent (it is its own environment), but it confers exactly the
+owning user's permissions — no escalation.
 
 ### 8.5 Residual risks (stated, not hidden)
 
 - An `editor` can destroy **their own shared Project's** files; that is the
   permission they were granted. Git history, the recycle bin, and audit rows
   are the recovery path.
-- The per-user dsh child can read its own credentials (inherent to running a
-  model harness).
+- The per-user dsh child can read its own BYO key (inherent when a user brings
+  one); company provider keys are never in that environment.
 - A malicious agent can consume CPU/disk inside its own quota; quotas and the
   LRU cap in §10 bound it, but there is no per-process cgroup yet.
+- Egress is allowlisted, not per-process: a company-pool agent can reach only
+  the loopback gateway, and a BYO agent can also reach the approved endpoint.
+  A compromised agent can still send Project data to those destinations (it
+  must, to call a model); it cannot reach arbitrary hosts.
 - Multi-replica deployments are not supported: locks, environment caches, and
   the scheduler are in-process. One service process is the contract for this
   scale.
@@ -679,10 +774,12 @@ enterprise module returns. The single-user class stays untouched.
 ### 10.2 Per-user DSH_HOME
 
 `GPS_DATA/users/<userId>/dsh/` holds `settings.yaml`, `.credentials.yaml`,
-history and skill caches. The administrator's provider credentials are copied
-into each user's home when created and re-synced when the deployment's
-providers change; user changes to the default model write only their own home.
-Files are `0600`, owned by the service user.
+history and skill caches. **Company provider credentials are never written
+here.** The service keeps them and exposes a loopback model gateway (§10.6);
+the user's settings point the company route at that gateway. The home holds
+only the user's default-model choice and, when BYO is enabled, their own key
+(in the harness home or the child's environment). Files are `0600`, owned by
+the service user.
 
 ### 10.3 Quotas
 
@@ -703,8 +800,9 @@ The in-flight run lock stays per Session (409), unchanged.
 Project-visible (editor can edit, viewer can read). The frontmatter gains an
 optional `author` (user id), written by the cron plugin from the environment
 identity. The scheduler resolves the **author's** principal per task and runs
-in the author's environment/quota; a task whose author left the Project is
-skipped and logged. Legacy tasks with no author fall back to the Project owner.
+in the author's environment/quota; the run's model usage is charged to the
+author's daily points (§10.6). A task whose author left the Project is skipped
+and logged. Legacy tasks with no author fall back to the Project owner.
 This replaces today's single `cronPrincipal` (which resolves to `null` in
 hosted mode, making the scheduler a no-op).
 
@@ -715,6 +813,53 @@ canceling, logs and staging are Project writes (editor+). The job ledger is
 Project-shared; the poller is unchanged. `hpc_*` tools authenticate with the
 environment token and the route's ACL does the rest.
 
+### 10.6 Model quota management — points, BYO keys, company cap
+
+Three channels, one ledger:
+
+1. **Company pool (points).** Company provider credentials stay in the
+   service. A loopback **model gateway** (part of the enterprise module, not a
+   second deployment) injects the provider key: each child is configured with
+   the gateway URL and its environment token, never the real key. The gateway
+   checks the user's remaining points and the company cap at every model call,
+   forwards to the approved endpoint, and refuses when the pool is exhausted.
+   The administrator sets a daily grant per user (default 100; a missing row
+   uses the deployment default) and a price per 1k input/output tokens per
+   model (`model_prices`). After a run settles, the service reads `provider`,
+   `model` and `usage` from the run's `parameters` (`usage` carries
+   `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`,
+   already written by the dsh adapter) and charges
+   `ceil((inputTokens + cacheReadTokens + cacheWriteTokens)/1000)*inPrice +
+   ceil(outputTokens/1000)*outPrice`; prompt traffic is charged at the input
+   price even when cached (conservative; the ledger keeps the buckets). The
+   charge is written in the SAME transaction as the Run row (the enterprise
+   store's `addRun`). Points reset at midnight in the deployment timezone and
+   do not carry over. For v1 the gateway speaks the OpenAI-compatible endpoints
+   the deployment uses; another protocol is a gateway adapter, not a core
+   change.
+2. **BYO key.** A user may enable their own key for an **approved** provider
+   endpoint in their own settings — a per-user, per-provider switch recorded in
+   `user_byo_providers`: once enabled, that user's runs on that provider use
+   their key and are not charged to the pool. The key lives only in that user's
+   private harness home (0600) or the child's environment, never in the
+   database or audit log; the administrator cannot read it through the UI.
+   Usage is recorded in the ledger with `channel='byok'`. The egress allowlist
+   still applies: BYO means "my key for the company's approved endpoint", not
+   "my endpoint".
+3. **Administrator controls.** Adjust a user's daily points, grant a one-off
+   bonus, disable the company pool for a user (BYO only), and view per-user
+   usage. A deployment-wide daily cap (sum of pool charges) protects the
+   company's key budget; when it is exhausted, new pool calls are refused and
+   the message names the company pool, not the user's grant.
+
+Honest limits (v1): enforcement is per model call, so the call that crosses
+zero still completes and is charged (a bounded overshoot); later calls are
+refused and the run ends with a quota error. A mid-run abort charges the usage
+reported so far. A runtime that reports no usage (openclaw today) cannot be
+metered: its runs are recorded with zero points and flagged for the
+administrator. A BYO run is not throttled by the gateway (it is the user's own
+key), only recorded.
+
 ## 11 Workbench surface
 
 | Location | Change |
@@ -724,11 +869,12 @@ environment token and the route's ACL does the rest.
 | Projects pane | sections "My Projects" / "Shared with me", role badge; create button |
 | members dialog (owner) | invite by email, role select, remove, transfer ownership, share-link create/revoke, leave Project |
 | invite inbox | pending invites (accept/decline), and `?join=` consumption |
-| Settings → Model | user sees their own default model; providers/credentials are admin-only |
+| Settings → Model | user sees today's remaining points, model prices, their default model, and a BYO key field (approved endpoints only); company providers/credentials and prices are admin-only |
+| model selector | shows remaining daily points; refuses a pool run when the grant or company cap is exhausted |
 | Settings → MCP/HPC | admin-only tabs; project binding still owner-editable if it needs no credentials |
 | Settings → Skills | project skills installed by editor+; global roots read-only |
 | file editor | ETag save, 409 dialog (overwrite / save as copy / discard), "last modified by" |
-| admin pages | user management, quota view, audit log |
+| admin pages | user management, daily points, usage reports, company cap, audit log |
 | `lib/service-proxy.ts` | cookie→Bearer helper, `etag` in forwarded response headers |
 
 A failed call with 401 anywhere sends the user to login with the current
@@ -738,40 +884,69 @@ revealing which Project exists.
 ## 12 Operations and security checklist
 
 1. **Auth**: argon2id; JWT verified on every request with `token_version`
-   revocation; login rate-limit and lockout; audit of failures.
+   revocation; generic login failures; rate-limit and lockout; audit of
+   failures. No credentials or conversation content in audit rows.
 2. **Authorization**: one principal-aware directory + one scoped workspace
    boundary; deny-by-default route declarations that fail at startup; 404 for
-   non-members; route-iteration test.
+   non-members; route-iteration test; revocation takes effect mid-flight
+   (§5.8).
 3. **Privacy**: session/run/subagent reads filtered by owner; per-user
    environment keys; active-structure per user; per-user `DSH_HOME` 0600.
 4. **Filesystem**: bwrap per environment; startup probe required; no sibling
    Projects in the mount table; per-user uid as defense in depth.
-5. **Transport**: every hop through `service-proxy.ts`; cookie→Bearer in one
+5. **Network**: default-deny egress allowlist (approved model endpoints +
+   internal service); BYO keys restricted to approved endpoints; no arbitrary
+   outbound access from an agent.
+6. **Transport**: every hop through `service-proxy.ts`; cookie→Bearer in one
    helper; `if-match`/`etag` relayed; service never exposed beyond loopback.
-6. **Secrets**: `GPS_AUTH_SECRET` from the environment; provider keys only in
-   the administrator's settings and copied per user; never logged, never in
-   the image.
-7. **Abuse**: run/upload/storage quotas; LRU environment cap; cron author
-   binding; manager-only deployment settings.
-8. **Audit**: login, invite/share changes, membership changes, Project delete,
-   settings changes, admin actions.
-9. **Backup/restore**: nightly `sqlite3 .backup`, `tar` of `projects/` and
-   `users/`, retention doc, and a restore drill in `deploy/README.md`.
-10. **Upgrades**: image tags; migrations on startup in one transaction; the
+7. **Secrets**: `GPS_AUTH_SECRET` from the environment; company provider keys
+   only in the service (injected by the loopback model gateway, never copied
+   into a user's home); BYO keys only in the owning user's home, never in the
+   database or audit log; never logged, never in the image.
+8. **Abuse**: run/upload/storage quotas; model points ledger with a
+   deployment-wide daily cap; LRU environment cap; cron author binding;
+   manager-only deployment settings.
+9. **Audit**: login, invite/share changes, membership changes, Project delete,
+   settings changes, allowance changes, admin actions — IDs and outcomes
+   only.
+10. **Backup/restore**: nightly `sqlite3 .backup`, `tar` of `projects/` and
+    `users/`, retention doc, and a restore drill in `deploy/README.md`.
+11. **Upgrades**: image tags; migrations on startup in one transaction; the
     compose stack is restarted as a unit. One service replica.
 
 ## 13 Phases
 
 | Phase | Scope | Acceptance |
 |---|---|---|
-| **P1 foundation** | enterprise package + SQLite store; auth routes/login page; JWT resolver; principal-aware directory; scoped workspace ACL; deny-by-default guard; per-user DSH_HOME; environment tokens; active-structure per user; **bwrap sandbox + startup probe** | user A cannot read/list/use B's Project or session through any route; an agent's `ls ..` sees no other Project; the single-user suite stays green |
-| **P2 sharing** | invites, email-less invite links, share links, members dialog, inbox, roles, transfer/leave, audit | viewer has no write affordance or route; a revoked link is 404; role changes audited |
+| **P1 foundation** | enterprise package + SQLite store; auth routes/login page; JWT resolver; principal-aware directory; scoped workspace ACL; deny-by-default guard; per-user DSH_HOME; environment tokens; active-structure per user; **bwrap sandbox + egress allowlist + startup probes** | user A cannot read/list/use B's Project or session through any route; an agent's `ls ..` sees no other Project and an arbitrary outbound host is unreachable; the single-user suite stays green |
+| **P2 sharing** | invites, email-less invite links, share links, members dialog, inbox, roles, transfer/leave, **mid-flight revocation**, audit | viewer has no write affordance or route; a revoked link is 404; removing a member stops their running turn and closes their stream; role changes audited |
 | **P3 collaboration** | Project git init, auto-committer, ETag + 409 dialog, touch ledger, save-as-copy | two concurrent saves: the second gets 409 with attribution; history can restore either version |
-| **P4 quotas & admin** | run/upload/storage quotas, LRU eviction, admin pages, audit viewer | over-quota requests answer 429/507; a long idle period leaves no orphan child |
-| **P5 deployment hardening** | compose + Caddy + backup/restore drill, AppArmor/userns notes, bwrap uid layer, release | intranet URL works end to end; restore drill documented and executed |
+| **P4 quotas & admin** | run/upload/storage quotas, LRU eviction, **loopback model gateway, model points ledger, daily grants, BYO keys, company cap**, admin pages, usage reports, audit viewer | over-quota requests answer 429/507; a long idle period leaves no orphan child; the gateway refuses a pool call after the grant is exhausted; a BYO key bypasses the gateway and the pool; the company cap refuses new pool calls; the daily reset is verified; company keys are absent from every user home |
+| **P5 deployment hardening** | compose + Caddy + backup/restore drill, AppArmor/userns notes, bwrap uid layer, egress config packaging, release | intranet URL works end to end; restore drill documented and executed |
 
 P1 is the first deployable demo; P2 must land before real colleagues share a
 server, because it is what makes sharing safe.
+
+### 13.1 Migrating an existing single-user installation (skip for a new deployment)
+
+1. Back up the JSONL record (`RECORD_STORE_PATH`) and `PROJECT_ROOT` first;
+   keep the originals untouched until verification passes (rollback is
+   pointing the old deployment back at them).
+2. Create the accounts before importing, so ownership can be assigned to a
+   real user. The administrator assigns every existing Project an owner;
+   Projects that cannot be assigned yet are owned by the administrator until
+   claimed, so no row is left without a member.
+3. Import Projects, Sessions, Runs and transcripts preserving ids and
+   `createdAt`. Set `session_owners` to the assigned owner (or the
+   administrator for unassigned rows), so the privacy rules apply from the
+   first login.
+4. Copy each workspace into `GPS_DATA/projects/<projectId>/`; run `git init`
+   and the first commit when it is not already a repository (the
+   auto-committer's baseline).
+5. Verify record counts, ownership, and a sample of file checksums; log in as
+   two users and confirm each sees only their own and shared Projects.
+6. Rehearse the whole import and a database + file-store restore together on
+   a copy before the production cutover.
 
 ## 14 Test strategy
 
@@ -786,8 +961,17 @@ server, because it is what makes sharing safe.
   - store conformance: the enterprise `RecordStore` runs the same contract
     tests as the memory/JSONL stores;
   - ETag: match, mismatch, `If-None-Match`, concurrent save;
-  - sandbox: a probe child cannot see a sibling Project directory (Linux CI
-    job, skipped where bwrap is unavailable);
+  - points: charge from `Run.parameters.usage`, daily reset, company cap,
+    BYO bypass, disabled pool, bounded overshoot charged;
+  - model gateway: refuses a pool call when the grant is exhausted; company
+    keys are absent from user homes; BYO calls bypass the gateway;
+  - revocation: member removed mid-run → run aborted, late output rejected,
+    watch stream closed, scheduled task skipped;
+  - invites: idempotent acceptance, wrong email, expired/revoked/concurrent
+    redemption;
+  - sandbox: a probe child cannot see a sibling Project directory, and an
+    arbitrary outbound host is unreachable (Linux CI job, skipped where bwrap
+    is unavailable);
   - environment provider: two users in one Project get two adapters; LRU caps
     hold; release drops the right children;
   - quota: 429/507 paths;
@@ -806,6 +990,13 @@ server, because it is what makes sharing safe.
    if the team wants automatic delivery.
 5. Second factor for admin accounts: out of scope for ≤ 20 users on an
    intranet; revisit if the deployment becomes externally reachable.
+6. Default daily points (100) and per-model prices are placeholders; confirm
+   them against the company's provider contract and typical run costs before
+   the first real deployment.
+7. BYO keys: confirm compliance permits them, and fix the approved endpoint
+   list — the egress allowlist depends on it.
+8. Usage-ledger retention: keep rows forever (small) or roll up after N
+   months; the admin report only needs per-day totals.
 
 ## Appendix A — terms used in this document
 
@@ -826,6 +1017,19 @@ server, because it is what makes sharing safe.
   it. `ls ..` cannot reveal a directory that was never mounted.
 - **Environment token** — a short-lived signed identity injected into an
   agent's process so its service calls are authenticated and Project-bound.
+- **Points** — the company pool's unit. A daily grant per user; each model has
+  a price in points per 1k tokens; a settled run is charged from its recorded
+  usage.
+- **BYO key** — a user's own provider key for an approved endpoint. Stored in
+  that user's private home, never charged to the company pool, never visible
+  to others.
+- **Model gateway** — a loopback listener inside the service that holds the
+  company provider key, authenticates the child by its environment token,
+  checks the remaining points, and forwards model calls. The key never enters
+  a user's home.
+- **Egress allowlist** — the deployment's default-deny outbound network
+  policy: only approved model endpoints and the internal service are
+  reachable from the service container (and therefore from every agent).
 - **RuntimePlugin** — the runtime seam's registration record: name, factory,
   `localBinding(env)`, optional model/Project hooks. The service uses it
   without importing the runtime package.
@@ -834,14 +1038,14 @@ server, because it is what makes sharing safe.
 
 | File / package | Change |
 |---|---|
-| `services/transport-service-enterprise` (new) | auth, SQLite store, directory, ACL, environment provider, sandbox wrapper integration, quotas, auto-committer, admin routes |
+| `services/transport-service-enterprise` (new) | auth, SQLite store, directory, ACL, environment provider, sandbox wrapper integration, loopback model gateway, quotas, model points ledger/allowances, auto-committer, admin routes |
 | `services/transport-service/src/directory.ts` | `RecordDirectory` methods take `Principal`; optional `roleOn` |
-| `services/transport-service/src/composition.ts` | `Backend.directory?`, `createBackend(env, plugins?)`, sandbox probe hook |
-| `services/transport-service/src/project-scope.ts` | membership enforcement on acquire; `requireWrite`/`requireManage` |
-| `services/transport-service/src/server.ts` | route access declarations; skills gate; cron per-author principal; active-structure keying |
+| `services/transport-service/src/composition.ts` | `Backend.directory?`, `createBackend(env, plugins?)`, sandbox/egress probe hooks |
+| `services/transport-service/src/project-scope.ts` | membership enforcement on acquire; `requireWrite`/`requireManage`; revocation checks |
+| `services/transport-service/src/server.ts` | route access declarations; skills gate; cron per-author principal; active-structure keying; points pre-check and settle charge; allowance/admin routes |
 | `packages/cron` (codec) | optional `author` frontmatter field |
 | `packages/transport-dsh/src/binding.ts` | `dshBin` field |
 | `apps/web/lib/service-proxy.ts` | cookie→Bearer helper; `etag` forwarding |
-| `apps/web` (new pages/components) | login, user menu, members dialog, invite inbox, admin pages, 409 dialog |
-| `deploy/` (new) | compose, Caddyfile, env example, backup/restore docs |
-| tests | enterprise ACL/auth/store/sandbox suites; route-iteration test |
+| `apps/web` (new pages/components) | login, user menu, members dialog, invite inbox, admin pages, model points/usage settings, 409 dialog |
+| `deploy/` (new) | compose, Caddyfile, `egress.conf`, env example, backup/restore docs |
+| tests | enterprise ACL/auth/store/sandbox/points/revocation suites; route-iteration test |
