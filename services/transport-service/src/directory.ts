@@ -13,11 +13,30 @@
  */
 import type { Id, Project, RecordStore, Run, Session, Worktree } from "@gps/record";
 import { DEFAULT_WORKTREE_ID, MAIN_BRANCH, sessionWorktreeId } from "@gps/record";
+import type { Principal } from "@gps/transport";
 
 export interface RecordDefaults {
   projectId: Id;
   projectName: string;
   agentId: Id;
+}
+
+/** A member's role on one Project (docs/design/multi-user-deployment.md §5.2). */
+export type ProjectRole = "owner" | "editor" | "viewer";
+
+/**
+ * A refusal the HTTP layer can relay verbatim: 404 for a non-member (no
+ * existence oracle), 403 for a member whose role is too low. The service's
+ * error handler reads `statusCode`; single-user code never throws this.
+ */
+export class ProjectAccessError extends Error {
+  constructor(
+    message: string,
+    readonly statusCode: 403 | 404,
+  ) {
+    super(message);
+    this.name = "ProjectAccessError";
+  }
 }
 
 export const DEFAULT_RECORD_DEFAULTS: RecordDefaults = {
@@ -56,6 +75,23 @@ export class SessionScopeMismatchError extends Error {
 }
 
 export interface RecordDirectory {
+  /**
+   * The SAME directory scoped to one caller. The single-user implementation
+   * returns itself; the hosted implementation returns a facade that enforces
+   * membership on every method (docs/design/multi-user-deployment.md §5.1).
+   */
+  forPrincipal(principal: Principal): RecordDirectory;
+  /**
+   * The caller's role on a Project, or null. OPTIONAL: absent in single-user
+   * (there is no membership), which `ProjectScopes` reads as "unrestricted".
+   */
+  roleOn?(principal: Principal, projectId: Id): Promise<ProjectRole | null>;
+  /**
+   * Refuse a Session the caller does not own. A session that does not exist yet
+   * is allowed (the mount probe creates it); a foreign one is a 404. OPTIONAL:
+   * absent in single-user. The caller is the directory's own scope.
+   */
+  assertSessionRead?(sessionId: Id): Promise<void>;
   /** Create a Project; its id is a slug of `name` (unique-suffixed). */
   createProject(name: string): Promise<Project>;
   listProjects(opts?: { includeArchived?: boolean }): Promise<Project[]>;
@@ -144,7 +180,8 @@ export function createRecordDirectory(opts: RecordDirectoryOptions): RecordDirec
     throw new Error("could not mint a unique worktree id");
   };
 
-  return {
+  const directory: RecordDirectory = {
+    forPrincipal: () => directory,
     async createProject(name: string): Promise<Project> {
       const project: Project = { id: newId(slug(name) || "project"), name, createdAt: now() };
       return opts.store.createProject(project);
@@ -277,6 +314,7 @@ export function createRecordDirectory(opts: RecordDirectoryOptions): RecordDirec
     },
     listRuns: (projectId) => opts.store.listRuns(projectId),
   };
+  return directory;
 }
 
 /** A filesystem-safe slug, so a Project id can name its workspace directory. */

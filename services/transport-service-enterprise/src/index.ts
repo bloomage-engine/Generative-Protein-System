@@ -6,16 +6,22 @@
  * repository's no-`export *` rule).
  */
 export { createBackend } from "./backend.js";
+export { createAclDirectory } from "./acl.js";
+export type { AclDirectoryOptions } from "./acl.js";
 export { registerAuthRoutes } from "./auth-routes.js";
 export {
   IdentityConflictError,
   normalizeEmail,
   openIdentityStore,
-  type CreateUserInput,
-  type IdentityStore,
-  type IdentityStoreOptions,
-  type UserRole,
-  type UserRow,
+} from "./identity.js";
+export type {
+  CreateUserInput,
+  IdentityStore,
+  IdentityStoreOptions,
+  MemberRow,
+  ProjectRole,
+  UserRole,
+  UserRow,
 } from "./identity.js";
 export { hashPassword, verifyPassword } from "./password.js";
 export { JwtPrincipalResolver } from "./principal.js";

@@ -74,6 +74,7 @@ export function registerCronRoutes(app: FastifyInstance, deps: CronRouteDeps): v
   });
 
   app.post("/api/cron/task", async (request, reply) => {
+    await scope.requireWrite(request);
     const parsed = parseTaskBody(request.body);
     if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
     return scope.withWorkspace(request, reply, async ({ environment }) => {
@@ -88,6 +89,7 @@ export function registerCronRoutes(app: FastifyInstance, deps: CronRouteDeps): v
   });
 
   app.put("/api/cron/task", async (request, reply) => {
+    await scope.requireWrite(request);
     const { id } = request.query as { id?: string };
     if (!id || !isValidTaskId(id)) return reply.code(400).send({ error: "a valid id is required" });
     const parsed = parseTaskBody(request.body);
@@ -105,6 +107,7 @@ export function registerCronRoutes(app: FastifyInstance, deps: CronRouteDeps): v
   });
 
   app.post("/api/cron/task/delete", async (request, reply) => {
+    await scope.requireWrite(request);
     const { id } = request.query as { id?: string };
     if (!id || !isValidTaskId(id)) return reply.code(400).send({ error: "a valid id is required" });
     return scope.withWorkspace(request, reply, async ({ environment }) => {
@@ -114,6 +117,7 @@ export function registerCronRoutes(app: FastifyInstance, deps: CronRouteDeps): v
   });
 
   app.post("/api/cron/task/run", async (request, reply) => {
+    await scope.requireWrite(request);
     const { id } = request.query as { id?: string };
     if (!id || !isValidTaskId(id)) return reply.code(400).send({ error: "a valid id is required" });
     const { projectId } = await scope.acquire(request);

@@ -136,15 +136,15 @@ export function registerHpcRoutes(app: FastifyInstance, deps: HpcRouteDeps): voi
   });
 
   // -- The Project HPC Binding (workspace file; the UI is its only writer) ---
-  app.get("/api/hpc/binding", async (request, reply) =>
-    scope.withWorkspace(request, reply, async ({ environment }) => {
+  app.get("/api/hpc/binding", async (request, reply) => {
+    return scope.withWorkspace(request, reply, async ({ environment }) => {
       const text = await readText(environment.workspace, HPC_BINDING_PATH);
       if (text === null) return { bound: false };
       const parsed = parseHpcBinding(text);
       if ("error" in parsed) return { bound: true, raw: text, error: parsed.error };
       return { bound: true, raw: text, binding: parsed.binding };
-    }),
-  );
+    });
+  });
 
   app.put("/api/hpc/binding", async (request, reply) => {
     const principal = request.principal!;
@@ -197,8 +197,9 @@ export function registerHpcRoutes(app: FastifyInstance, deps: HpcRouteDeps): voi
     return { job };
   });
 
-  app.post("/api/hpc/jobs", async (request, reply) =>
-    scope.withWorkspace(request, reply, async ({ projectId, environment }) => {
+  app.post("/api/hpc/jobs", async (request, reply) => {
+    await scope.requireWrite(request);
+    return scope.withWorkspace(request, reply, async ({ projectId, environment }) => {
       try {
         const input = parseSubmitBody(request.body);
         // Best-effort session attribution (docs/adr/0024): only a claimed key
@@ -228,17 +229,19 @@ export function registerHpcRoutes(app: FastifyInstance, deps: HpcRouteDeps): voi
         if (mapped) return mapped;
         throw err;
       }
-    }),
-  );
+    });
+  });
 
   // Reconcile now (the panel's Refresh): resets strikes and ticks this Project.
   app.post("/api/hpc/jobs/refresh", async (request) => {
+    await scope.requireWrite(request);
     const { projectId } = await scope.acquire(request);
     await poller.tick({ projectId, resetStrikes: true });
     return { jobs: sortJobs(await records.listComputeJobs(projectId)) };
   });
 
   app.post("/api/hpc/jobs/:id/cancel", async (request, reply) => {
+    await scope.requireWrite(request);
     const { id } = request.params as { id?: string };
     if (!id || !isValidComputeJobId(id)) return reply.code(400).send({ error: "a valid job id is required" });
     const { projectId } = await scope.acquire(request);
@@ -294,8 +297,9 @@ export function registerHpcRoutes(app: FastifyInstance, deps: HpcRouteDeps): voi
   });
 
   // -- Staging (explicit, the only file movement; docs/adr/0024) -------------
-  app.post("/api/hpc/files", async (request, reply) =>
-    scope.withWorkspace(request, reply, async ({ projectId, environment }) => {
+  app.post("/api/hpc/files", async (request, reply) => {
+    await scope.requireWrite(request);
+    return scope.withWorkspace(request, reply, async ({ projectId, environment }) => {
       try {
         const raw = (request.body ?? {}) as Record<string, unknown>;
         const action = raw.action === "download" ? "download" : raw.action === "upload" ? "upload" : null;
@@ -366,6 +370,6 @@ export function registerHpcRoutes(app: FastifyInstance, deps: HpcRouteDeps): voi
         if (mapped) return mapped;
         throw err;
       }
-    }),
-  );
+    });
+  });
 }

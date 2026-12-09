@@ -37,6 +37,7 @@ import {
   type WorkspaceLimits,
 } from "@gps/transport";
 import { DEFAULT_RECORD_DEFAULTS, type RecordDefaults } from "./directory.js";
+import { createRecordDirectory, type RecordDirectory } from "./directory.js";
 import { isSafeProjectId, WORKTREES_DIR, worktreeRelPath } from "./worktree/paths.js";
 import { applySettingsToEnv, loadSettings, resolveSettingsPath } from "./settings.js";
 
@@ -107,12 +108,27 @@ export interface Backend {
   mcpProbe?: import("./mcp/probe.js").McpProber;
 }
 
-/** The contract a multi-user backend module implements (in-repo or out of tree). */
+/** The out-of-tree contract a multi-user backend module implements (in-repo or out of tree). */
 export interface EnterpriseModule {
   createBackend(
     env: NodeJS.ProcessEnv,
     plugins?: readonly RuntimePlugin[],
+    context?: EnterpriseContext,
   ): Promise<Backend>;
+}
+
+/**
+ * What the service hands the enterprise module: the ALREADY COMPOSED single-user
+ * backend plus a directory factory. Passing it in (instead of the module
+ * importing `@gps/transport-service`) is what avoids an ESM cycle: the service
+ * dynamically imports the module while its own entry point is still awaiting,
+ * so a value import back into the service would deadlock.
+ */
+export interface EnterpriseContext {
+  /** The complete single-user backend (records, environments, settings). */
+  base: Backend;
+  /** The single-user record directory over `base.records`. */
+  createDirectory: () => RecordDirectory;
 }
 
 const DEFAULT_RUNTIME = "dsh";
@@ -237,8 +253,24 @@ export async function createBackend(
 ): Promise<Backend> {
   const specifier = env.GPS_ENTERPRISE_MODULE;
   if (specifier) {
+    // Build the base BEFORE importing the module: the module receives it in the
+    // context and must never import this package at runtime (that is the ESM
+    // cycle that would deadlock the service's own top-level await).
+    const base = await localBackend(env, plugins);
     const mod = (await import(specifier)) as EnterpriseModule;
-    return mod.createBackend(env, plugins);
+    const context: EnterpriseContext = {
+      base,
+      createDirectory: () => {
+        if (!base.records) {
+          throw new Error("the local backend has no record store; hosted mode needs one");
+        }
+        return createRecordDirectory({
+          store: base.records,
+          ...(base.recordDefaults ? { defaults: base.recordDefaults } : {}),
+        });
+      },
+    };
+    return mod.createBackend(env, plugins, context);
   }
   return localBackend(env, plugins);
 }

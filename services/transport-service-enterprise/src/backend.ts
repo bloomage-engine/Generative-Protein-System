@@ -14,9 +14,10 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { RuntimePlugin } from "@gps/transport";
-import { createLocalBackend, type Backend } from "@gps/transport-service";
+import type { Backend, EnterpriseContext } from "@gps/transport-service";
+import { createAclDirectory } from "./acl.js";
 import { registerAuthRoutes } from "./auth-routes.js";
-import { openIdentityStore, type IdentityStore } from "./identity.js";
+import { openIdentityStore, type IdentityStore, type UserRow } from "./identity.js";
 import { hashPassword } from "./password.js";
 import { JwtPrincipalResolver } from "./principal.js";
 
@@ -26,8 +27,19 @@ const DEFAULT_TTL_SECONDS = 12 * 60 * 60;
 
 export async function createBackend(
   env: NodeJS.ProcessEnv = process.env,
-  plugins?: readonly RuntimePlugin[],
+  _plugins?: readonly RuntimePlugin[],
+  context?: EnterpriseContext,
 ): Promise<Backend> {
+  if (!context) {
+    throw new Error(
+      "the hosted backend requires the service context (base backend + directory factory)",
+    );
+  }
+  const { base, createDirectory } = context;
+  const records = base.records;
+  if (!records) {
+    throw new Error("the local backend has no record store; hosted mode needs one");
+  }
   const secret = env.GPS_AUTH_SECRET;
   if (!secret || secret.length < MIN_SECRET_LENGTH) {
     throw new Error(
@@ -35,21 +47,41 @@ export async function createBackend(
     );
   }
 
-  const base = await createLocalBackend(env, plugins);
   const identity = openIdentityStore(env.GPS_IDENTITY_DB ?? join(dataDir(env), "gps.db"));
-  await bootstrapAdmin(identity, env);
+  const bootstrapped = await bootstrapAdmin(identity, env);
+
+  // The single-user directory over the same record store, wrapped by the ACL
+  // facade. Every route asks `directory.forPrincipal(caller)`; the unscoped
+  // object refuses, so a forgotten scope fails loudly instead of leaking.
+  const baseDirectory = createDirectory();
+  const directory = createAclDirectory({ base: baseDirectory, identity });
+
+  // First hosted boot over an existing single-user data directory: assign the
+  // existing Projects (including the bootstrap `project-default`) to the first
+  // administrator, so the upgrade does not orphan them behind the new ACL. A
+  // fresh deployment has nothing to claim beyond `project-default`.
+  if (bootstrapped) {
+    for (const project of await records.listProjects({ includeArchived: true })) {
+      if ((await identity.getMemberRole(project.id, bootstrapped.id)) === null) {
+        await identity.addMember(project.id, bootstrapped.id, "owner", bootstrapped.id);
+      }
+    }
+  }
 
   const ttlSeconds = positiveInt(env.GPS_AUTH_TTL_SECONDS) ?? DEFAULT_TTL_SECONDS;
   const cookieSecure = env.GPS_COOKIE_SECURE === "1" || env.NODE_ENV === "production";
   const principal = new JwtPrincipalResolver(identity, secret);
 
   console.warn(
-    "[enterprise] hosted identity is enabled, but Project membership/ACL is not implemented yet. " +
-      "Do not expose this deployment to more than one user until the ACL slice lands.",
+    "[enterprise] hosted identity and Project ACL are enabled. Per-user harness homes, " +
+      "the filesystem/network sandbox and model quotas are NOT implemented yet, so an " +
+      "agent still runs with the deployment's filesystem view — do not expose this " +
+      "deployment to untrusted users until the sandbox slice lands.",
   );
 
   return {
     ...base,
+    directory,
     principal,
     registerRoutes: (app) =>
       registerAuthRoutes(app, {
@@ -78,8 +110,8 @@ function dataDir(env: NodeJS.ProcessEnv): string {
 async function bootstrapAdmin(
   identity: IdentityStore,
   env: NodeJS.ProcessEnv,
-): Promise<void> {
-  if ((await identity.countUsers()) > 0) return;
+): Promise<UserRow | null> {
+  if ((await identity.countUsers()) > 0) return null;
   const email = env.GPS_BOOTSTRAP_ADMIN_EMAIL?.trim();
   const password = env.GPS_BOOTSTRAP_ADMIN_PASSWORD;
   if (!email || !password) {
@@ -87,7 +119,7 @@ async function bootstrapAdmin(
       "[enterprise] no accounts exist. Set GPS_BOOTSTRAP_ADMIN_EMAIL and " +
         "GPS_BOOTSTRAP_ADMIN_PASSWORD to create the first administrator.",
     );
-    return;
+    return null;
   }
   if (password.length < MIN_PASSWORD_LENGTH) {
     throw new Error(
@@ -101,6 +133,7 @@ async function bootstrapAdmin(
     role: "admin",
   });
   console.log(`[enterprise] created the bootstrap administrator ${user.email}`);
+  return user;
 }
 
 function positiveInt(raw: string | undefined): number | undefined {

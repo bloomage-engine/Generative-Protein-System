@@ -20,6 +20,17 @@ import { DatabaseSync } from "node:sqlite";
 
 export type UserRole = "user" | "admin";
 
+/** A member's role on one Project (same union as the service's `ProjectRole`). */
+export type ProjectRole = "owner" | "editor" | "viewer";
+
+export interface MemberRow {
+  projectId: string;
+  userId: string;
+  role: ProjectRole;
+  addedBy: string | null;
+  addedAt: string;
+}
+
 export interface UserRow {
   id: string;
   email: string;
@@ -58,6 +69,23 @@ export interface IdentityStore {
   setDisabled(id: string, disabled: boolean): Promise<UserRow>;
   /** Change the system role; bumps `token_version` so the new role takes effect. */
   setRole(id: string, role: UserRole): Promise<UserRow>;
+  // -- Project membership + session ownership (the ACL's data) ---------------
+  addMember(
+    projectId: string,
+    userId: string,
+    role: ProjectRole,
+    addedBy?: string,
+  ): Promise<void>;
+  getMemberRole(projectId: string, userId: string): Promise<ProjectRole | null>;
+  listMembers(projectId: string): Promise<MemberRow[]>;
+  listProjectIds(userId: string): Promise<string[]>;
+  removeMember(projectId: string, userId: string): Promise<void>;
+  removeProjectMembers(projectId: string): Promise<void>;
+  recordSessionOwner(sessionId: string, userId: string): Promise<void>;
+  getSessionOwner(sessionId: string): Promise<string | null>;
+  listSessionIds(userId: string): Promise<string[]>;
+  removeSessionOwner(sessionId: string): Promise<void>;
+  removeSessionOwners(sessionIds: readonly string[]): Promise<void>;
   close(): void;
 }
 
@@ -91,6 +119,21 @@ export function openIdentityStore(
       disabled      INTEGER NOT NULL DEFAULT 0,
       token_version INTEGER NOT NULL DEFAULT 1,
       created_at    TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS project_members (
+      project_id TEXT NOT NULL,
+      user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      role       TEXT NOT NULL CHECK (role IN ('owner','editor','viewer')),
+      added_by   TEXT,
+      added_at   TEXT NOT NULL,
+      PRIMARY KEY (project_id, user_id)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS project_one_owner
+      ON project_members(project_id) WHERE role = 'owner';
+    CREATE TABLE IF NOT EXISTS session_owners (
+      session_id TEXT PRIMARY KEY,
+      user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL
     );
   `);
 
@@ -176,6 +219,77 @@ export function openIdentityStore(
       return requireUser(id);
     },
 
+    async addMember(projectId, userId, role, addedBy) {
+      db.prepare(
+        `INSERT INTO project_members (project_id, user_id, role, added_by, added_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(project_id, user_id) DO UPDATE SET role = excluded.role`,
+      ).run(projectId, userId, role, addedBy ?? null, now());
+    },
+
+    async getMemberRole(projectId, userId) {
+      const row = db
+        .prepare("SELECT role FROM project_members WHERE project_id = ? AND user_id = ?")
+        .get(projectId, userId);
+      return row ? toRole(row["role"]) : null;
+    },
+
+    async listMembers(projectId) {
+      return db
+        .prepare("SELECT * FROM project_members WHERE project_id = ? ORDER BY added_at ASC, user_id ASC")
+        .all(projectId)
+        .map(toMember);
+    },
+
+    async listProjectIds(userId) {
+      return db
+        .prepare("SELECT project_id FROM project_members WHERE user_id = ? ORDER BY added_at ASC")
+        .all(userId)
+        .map((row) => String(row["project_id"]));
+    },
+
+    async removeMember(projectId, userId) {
+      db.prepare("DELETE FROM project_members WHERE project_id = ? AND user_id = ?").run(
+        projectId,
+        userId,
+      );
+    },
+
+    async removeProjectMembers(projectId) {
+      db.prepare("DELETE FROM project_members WHERE project_id = ?").run(projectId);
+    },
+
+    async recordSessionOwner(sessionId, userId) {
+      db.prepare(
+        `INSERT INTO session_owners (session_id, user_id, created_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(session_id) DO NOTHING`,
+      ).run(sessionId, userId, now());
+    },
+
+    async getSessionOwner(sessionId) {
+      const row = db
+        .prepare("SELECT user_id FROM session_owners WHERE session_id = ?")
+        .get(sessionId);
+      return row ? String(row["user_id"]) : null;
+    },
+
+    async listSessionIds(userId) {
+      return db
+        .prepare("SELECT session_id FROM session_owners WHERE user_id = ?")
+        .all(userId)
+        .map((row) => String(row["session_id"]));
+    },
+
+    async removeSessionOwner(sessionId) {
+      db.prepare("DELETE FROM session_owners WHERE session_id = ?").run(sessionId);
+    },
+
+    async removeSessionOwners(sessionIds) {
+      const statement = db.prepare("DELETE FROM session_owners WHERE session_id = ?");
+      for (const sessionId of sessionIds) statement.run(sessionId);
+    },
+
     close() {
       db.close();
     },
@@ -192,5 +306,19 @@ function toUser(row: Record<string, unknown>): UserRow {
     disabled: Number(row["disabled"]) !== 0,
     tokenVersion: Number(row["token_version"]),
     createdAt: String(row["created_at"]),
+  };
+}
+
+function toRole(value: unknown): ProjectRole {
+  return value === "owner" || value === "editor" ? value : "viewer";
+}
+
+function toMember(row: Record<string, unknown>): MemberRow {
+  return {
+    projectId: String(row["project_id"]),
+    userId: String(row["user_id"]),
+    role: toRole(row["role"]),
+    addedBy: row["added_by"] === null || row["added_by"] === undefined ? null : String(row["added_by"]),
+    addedAt: String(row["added_at"]),
   };
 }

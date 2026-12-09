@@ -34,7 +34,8 @@ import {
   type Principal,
   type RuntimeAdapter,
 } from "@gps/transport";
-import type { RecordDirectory } from "./directory.js";
+import type { RecordDirectory, ProjectRole } from "./directory.js";
+import { ProjectAccessError } from "./directory.js";
 import { isSafeProjectId } from "./worktree/paths.js";
 
 /** The Project claim's keys, canonical first; both are read from query and body. */
@@ -81,6 +82,15 @@ export interface ProjectScopes {
    */
   claim(request: FastifyRequest): Promise<ProjectClaim>;
   /**
+   * The claim, after checking the caller may READ the Project. A non-member is
+   * a 404; single-user deployments (no `roleOn`) pass through.
+   */
+  requireRead(request: FastifyRequest): Promise<ProjectClaim>;
+  /** The claim, after checking the caller may WRITE (editor+). */
+  requireWrite(request: FastifyRequest): Promise<ProjectClaim>;
+  /** The claim, after checking the caller MANAGES the Project (owner). */
+  requireManage(request: FastifyRequest): Promise<ProjectClaim>;
+  /**
    * The claim AS WRITTEN (no defaulting), so a reader can tell "named this
    * Project" from "named none" — the active-structure view context uses it to
    * decide whether a caller addressed a particular scope.
@@ -104,6 +114,15 @@ export interface ProjectScopes {
    * as it did when every file route wrote this out.
    */
   withWorkspace<T>(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    run: (scope: ProjectScope) => Promise<T>,
+  ): Promise<T | FastifyReply>;
+  /**
+   * Like {@link withWorkspace}, but the caller must be an editor+ (a viewer is
+   * a 403). For uploads, deletes and any other workspace mutation.
+   */
+  withWorkspaceWrite<T>(
     request: FastifyRequest,
     reply: FastifyReply,
     run: (scope: ProjectScope) => Promise<T>,
@@ -176,14 +195,49 @@ export function createProjectScopes(opts: ProjectScopeOptions): ProjectScopes {
     };
   };
 
+  /**
+   * The ONE membership check. A non-member is a 404 (never an existence
+   * oracle), a viewer attempting a write is a 403, a non-owner attempting
+   * management is a 403. Single-user (no `roleOn`) is unrestricted.
+   */
+  const assertRole = async (
+    principal: Principal,
+    projectId: Id,
+    minimum: "read" | "write" | "manage",
+  ): Promise<void> => {
+    if (typeof directory.roleOn !== "function") return;
+    const role: ProjectRole | null = await directory.roleOn(principal, projectId);
+    if (role === null) throw new ProjectAccessError("project not found", 404);
+    if (minimum === "write" && role === "viewer") {
+      throw new ProjectAccessError("this project is read-only for you", 403);
+    }
+    if (minimum === "manage" && role !== "owner") {
+      throw new ProjectAccessError("only the project owner can do this", 403);
+    }
+  };
+
+  /** The record directory as this caller sees it (the ACL facade). */
+  const scoped = (principal: Principal): RecordDirectory => directory.forPrincipal(principal);
+
+  const claimWithRole = async (
+    request: FastifyRequest,
+    minimum: "read" | "write" | "manage",
+  ): Promise<ProjectClaim> => {
+    const resolved = resolveClaim(request);
+    await assertRole(resolved.principal, resolved.projectId, minimum);
+    return resolved;
+  };
+
   const acquire = async (request: FastifyRequest): Promise<ProjectScope> => {
     const resolved = resolveClaim(request);
+    await assertRole(resolved.principal, resolved.projectId, "read");
+    const projectDirectory = scoped(resolved.principal);
     // `main` is auto-ensured (docs/adr/0025): a Project root is its `main`
     // worktree, so every worktree-touching path materializes the row first, and
     // `requireWorktree` then rejects only an unknown NON-main id — never an
     // implicit create.
-    await directory.ensureWorktree(resolved.projectId);
-    await directory.requireWorktree(resolved.projectId, resolved.worktreeId);
+    await projectDirectory.ensureWorktree(resolved.projectId);
+    await projectDirectory.requireWorktree(resolved.projectId, resolved.worktreeId);
     return {
       ...resolved,
       environment: await environments.acquire(
@@ -202,8 +256,10 @@ export function createProjectScopes(opts: ProjectScopeOptions): ProjectScopes {
     // A NAMED Project in the request path is client-supplied too, and the
     // project path routes (delete) reach the workspace root through here.
     requireSafeProjectId(projectId);
-    await directory.ensureWorktree(projectId);
-    await directory.requireWorktree(projectId, worktreeId);
+    await assertRole(principal, projectId, "read");
+    const projectDirectory = scoped(principal);
+    await projectDirectory.ensureWorktree(projectId);
+    await projectDirectory.requireWorktree(projectId, worktreeId);
     return {
       principal,
       projectId,
@@ -230,6 +286,10 @@ export function createProjectScopes(opts: ProjectScopeOptions): ProjectScopes {
 
     claim: async (request) => resolveClaim(request),
 
+    requireRead: (request) => claimWithRole(request, "read"),
+    requireWrite: (request) => claimWithRole(request, "write"),
+    requireManage: (request) => claimWithRole(request, "manage"),
+
     writtenClaim: (request) => ({
       projectId: claim(request, PROJECT_CLAIM_KEYS),
       worktreeId: claim(request, WORKTREE_CLAIM_KEYS),
@@ -238,12 +298,21 @@ export function createProjectScopes(opts: ProjectScopeOptions): ProjectScopes {
     acquireProject,
     withWorkspace,
 
+    async withWorkspaceWrite(request, reply, run) {
+      try {
+        await claimWithRole(request, "write");
+        return await run(await acquire(request));
+      } catch (err) {
+        return sendWorkspaceError(reply, err);
+      }
+    },
+
     async sessionOf(request) {
       const scope = await acquire(request);
       const sessionKey = canonicalSessionKey(scope.environment.adapter, scope.threadId);
       return {
         ...scope,
-        session: await directory.resolveOrCreateSession(
+        session: await scoped(scope.principal).resolveOrCreateSession(
           scope.projectId,
           sessionKey,
           scope.worktreeId,
@@ -263,6 +332,15 @@ export function createProjectScopes(opts: ProjectScopeOptions): ProjectScopes {
 
 /** Map a workspace error onto an HTTP status; rethrow anything unrecognized. */
 function sendWorkspaceError(reply: FastifyReply, err: unknown): FastifyReply {
+  if (err instanceof ProjectAccessError) return reply.code(err.statusCode).send({ error: err.message });
+  // The enterprise ACL throws its own error types (it must not import this
+  // package at runtime); they carry the same status codes.
+  const statusCode = (err as { statusCode?: unknown }).statusCode;
+  if (statusCode === 403 || statusCode === 404) {
+    return reply
+      .code(statusCode)
+      .send({ error: err instanceof Error ? err.message : "access denied" });
+  }
   if (err instanceof WorkspaceNotFoundError) return reply.code(404).send({ error: err.message });
   if (err instanceof FileTooLargeError) return reply.code(413).send({ error: err.message });
   if (err instanceof WorkspacePathError) return reply.code(400).send({ error: err.message });

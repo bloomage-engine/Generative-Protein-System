@@ -3,13 +3,15 @@
 Status: proposed. The decisions this document implements will be frozen as an
 ADR alongside the first implementation phase.
 
-Implementation status (2026-12): **slice 1 (hosted identity) is implemented** on
-`user_system` — the in-repo module `services/transport-service-enterprise`, the
-`Backend.registerRoutes` / `Backend.directory` seams, Argon2id + HS256 login,
-the SQLite identity store, and the web login gate. Project membership/ACL, the
-SQLite record store, per-user environments, the sandbox and model quotas are
-NOT implemented yet; until the ACL lands, the module logs a warning and must not
-be exposed to more than one user.
+Implementation status (2026-12): **slices 1–2 (hosted identity + Project ACL)
+are implemented** on `user_system` — the in-repo module
+`services/transport-service-enterprise`, the `Backend.registerRoutes` /
+`Backend.directory` seams, Argon2id + HS256 login, the SQLite identity store,
+the web login gate, and the principal-aware ACL directory (membership roles,
+private Sessions, 404 for non-members). The SQLite RECORD store (records still
+use the JSONL store), per-user environments, the sandbox/egress policy and
+model quotas are NOT implemented yet; the module warns on boot that an agent
+still runs with the deployment's filesystem view.
 
 This is the implementation-level contract for running one Generative Protein
 System deployment for a team: local accounts, per-user Projects, explicit
@@ -732,7 +734,9 @@ code names dsh. A binding is opaque: only the dsh package knows what its
 ```
 composition.ts
   ├─ resolveRuntimePlugins(env)                 → RuntimePlugin[] (unchanged)
-  └─ createBackend(env, plugins)                → enterprise module (signature extended)
+  ├─ localBackend(env, plugins)                 → the complete single-user Backend
+  └─ module.createBackend(env, plugins, context)
+        context = { base, createDirectory() }   ← passed IN, never imported back
         └─ PerUserEnvironmentProvider
               ├─ perUserEnv = deployment env + DSH_HOME, DSH_TRANSCRIPT_DIR,
               │                                  GPS_SERVICE_TOKEN, model/MCP values
@@ -741,6 +745,13 @@ composition.ts
               ├─ adapter = dshPlugin.factory.create(binding)
               └─ adapter.init({ binding, recordStore, workspace, env, project, worktree })
 ```
+
+The context is an ESM-cycle guard, not a convenience: the service dynamically
+imports the module while its own entry point is still awaiting, so a VALUE
+import of `@gps/transport-service` from the module would deadlock the boot. The
+module imports only TYPES from the service; the base backend and the directory
+factory arrive as arguments. Its own error classes carry `statusCode` instead
+of importing the service's classes.
 
 From the first `run()` onward, the path is byte-identical to single-user: the
 shared `SessionRuntime` loop, the adapter's harness child, streaming, tools,
@@ -752,7 +763,7 @@ a user gets; it never speaks the dsh protocol.
 | Change | Where | Note |
 |---|---|---|
 | `DshBinding.dshBin?: string`, forwarded to the SDK launch options | `packages/transport-dsh` | the SDK already supports a caller-provided executable; the adapter simply exposes it. Unset → existing behavior. |
-| `EnterpriseModule.createBackend(env, plugins?)` | `services/transport-service/src/composition.ts` | lets the module reuse the loaded runtime plugins instead of importing `@gps/transport-dsh` statically. |
+| `EnterpriseModule.createBackend(env, plugins?, context?)` + `EnterpriseContext { base, createDirectory }` | `services/transport-service/src/composition.ts` | the module receives the composed single-user backend and a directory factory; it must not import the service at runtime (ESM cycle). |
 | Absolute per-user paths (home, transcript, sandbox wrapper) must be allowed in `DshBinding` | `packages/transport-dsh` | already strings; only the hosted module fills them. |
 
 The dsh child plugins (`bridge`, `project`, `cron`, `hpc`, `worktree`, MCP

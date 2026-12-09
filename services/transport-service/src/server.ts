@@ -13,7 +13,7 @@
  * claimed session key through the record — first-use recording a Session for a
  * key it does not know — rather than fabricating identity.
  */
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import { posix } from "node:path";
 import { Readable } from "node:stream";
@@ -48,6 +48,7 @@ import { createCronStore } from "./cron/store.js";
 import {
   createRecordDirectory,
   DEFAULT_RECORD_DEFAULTS,
+  ProjectAccessError,
   SessionScopeMismatchError,
   WorktreeNotFoundError,
 } from "./directory.js";
@@ -134,6 +135,9 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     if (err instanceof WorktreeNotFoundError) {
       return reply.code(404).send({ error: err.message });
     }
+    if (err instanceof ProjectAccessError) {
+      return reply.code(err.statusCode).send({ error: err.message });
+    }
     // A claimed session key that belongs to another Project/Worktree is "not
     // found here", not a server fault (and not silently shared).
     if (err instanceof SessionScopeMismatchError) {
@@ -158,11 +162,15 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
       store: records,
       ...(backend.recordDefaults ? { defaults: backend.recordDefaults } : {}),
     });
+  /** The record directory as THIS request's caller sees it (the ACL facade). */
+  const scopedDirectory = (request: FastifyRequest) => directory.forPrincipal(request.principal!);
   const defaultProjectId = backend.recordDefaults?.projectId ?? DEFAULT_RECORD_DEFAULTS.projectId;
   const settingsPath = backend.settingsPath ?? resolveSettingsPath(process.env);
   /** Drop every cached environment; the next acquisition rebuilds its binding. */
   const releaseAllEnvironments = async (principal: Principal): Promise<void> => {
-    for (const project of await directory.listProjects({ includeArchived: true })) {
+    for (const project of await directory
+      .forPrincipal(principal)
+      .listProjects({ includeArchived: true })) {
       await backend.environments.release?.(principal, project.id);
     }
   };
@@ -345,7 +353,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     if (typeof body.name !== "string" || body.name.trim() === "") {
       return reply.code(400).send({ error: "name is required" });
     }
-    const project = await directory.createProject(body.name.trim());
+    const project = await scopedDirectory(request).createProject(body.name.trim());
     await prepareProjectWorkspace(project);
     return reply.code(201).send({ project });
   });
@@ -353,7 +361,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
   app.get("/api/projects", async (request) => {
     const includeArchived = (request.query as { includeArchived?: string }).includeArchived === "1";
     return {
-      projects: await directory.listProjects({ includeArchived }),
+      projects: await scopedDirectory(request).listProjects({ includeArchived }),
       // The UI hides rename/archive/delete on the immutable bootstrap Project.
       defaultProjectId,
     };
@@ -369,7 +377,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
       return reply.code(403).send({ error: DEFAULT_PROJECT_IMMUTABLE });
     }
     try {
-      return { project: await directory.renameProject(id, body.name.trim()) };
+      return { project: await scopedDirectory(request).renameProject(id, body.name.trim()) };
     } catch {
       return reply.code(404).send({ error: `project not found: ${id}` });
     }
@@ -381,7 +389,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
       return reply.code(403).send({ error: DEFAULT_PROJECT_IMMUTABLE });
     }
     try {
-      return { project: await directory.archiveProject(id) };
+      return { project: await scopedDirectory(request).archiveProject(id) };
     } catch {
       return reply.code(404).send({ error: `project not found: ${id}` });
     }
@@ -393,7 +401,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
       return reply.code(403).send({ error: DEFAULT_PROJECT_IMMUTABLE });
     }
     try {
-      return { project: await directory.unarchiveProject(id) };
+      return { project: await scopedDirectory(request).unarchiveProject(id) };
     } catch {
       return reply.code(404).send({ error: `project not found: ${id}` });
     }
@@ -426,7 +434,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
       console.error(`[transport-service] recycling project "${id}" failed`, err);
       return reply.code(500).send({ error: "failed to recycle the project workspace" });
     }
-    await directory.deleteProject(id);
+    await scopedDirectory(request).deleteProject(id);
     try {
       await removeMcpServersForProject(settingsPath, id);
     } catch (err) {
@@ -452,17 +460,23 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     // `POST /api/projects` never create it, so a fresh Project's `main` row may
     // not exist yet (the "any worktree-touching path ensures main" rule).
     if (worktreeId) {
-      await directory.ensureWorktree(id);
-      await directory.requireWorktree(id, worktreeId);
+      await scopedDirectory(request).ensureWorktree(id);
+      await scopedDirectory(request).requireWorktree(id, worktreeId);
     }
     try {
-      const session = await directory.createSession(id, {
+      const session = await scopedDirectory(request).createSession(id, {
         ...(typeof body.agentId === "string" && body.agentId ? { agentId: body.agentId } : {}),
         ...(typeof body.title === "string" && body.title ? { title: body.title } : {}),
         ...(worktreeId ? { worktreeId } : {}),
       });
       return reply.code(201).send({ session });
-    } catch {
+    } catch (err) {
+      if (
+        err instanceof ProjectAccessError ||
+        (err as { statusCode?: unknown }).statusCode === 403
+      ) {
+        throw err;
+      }
       return reply.code(404).send({ error: `project not found: ${id}` });
     }
   });
@@ -471,7 +485,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     const { id } = request.params as { id: string };
     const query = request.query as { includeArchived?: string; worktreeId?: string };
     const includeArchived = query.includeArchived === "1";
-    const sessions = await directory.listSessions(id, { includeArchived });
+    const sessions = await scopedDirectory(request).listSessions(id, { includeArchived });
     return {
       sessions: query.worktreeId
         ? sessions.filter((session) => sessionWorktreeId(session) === query.worktreeId)
@@ -488,7 +502,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     if (!(await sessionInProject(id, sessionId))) {
       return reply.code(404).send({ error: `session not found: ${sessionId}` });
     }
-    return { session: await directory.renameSession(sessionId, body.title.trim()) };
+    return { session: await scopedDirectory(request).renameSession(sessionId, body.title.trim()) };
   });
 
   app.post("/api/projects/:id/sessions/:sessionId/archive", async (request, reply) => {
@@ -496,7 +510,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     if (!(await sessionInProject(id, sessionId))) {
       return reply.code(404).send({ error: `session not found: ${sessionId}` });
     }
-    return { session: await directory.archiveSession(sessionId) };
+    return { session: await scopedDirectory(request).archiveSession(sessionId) };
   });
 
   app.post("/api/projects/:id/sessions/:sessionId/unarchive", async (request, reply) => {
@@ -504,7 +518,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     if (!(await sessionInProject(id, sessionId))) {
       return reply.code(404).send({ error: `session not found: ${sessionId}` });
     }
-    return { session: await directory.unarchiveSession(sessionId) };
+    return { session: await scopedDirectory(request).unarchiveSession(sessionId) };
   });
 
   app.post("/api/projects/:id/sessions/:sessionId/delete", async (request, reply) => {
@@ -512,7 +526,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     if (!(await sessionInProject(id, sessionId))) {
       return reply.code(404).send({ error: `session not found: ${sessionId}` });
     }
-    await directory.deleteSession(sessionId);
+    await scopedDirectory(request).deleteSession(sessionId);
     return { ok: true };
   });
 
@@ -520,7 +534,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
   app.get("/api/projects/:id/runs", async (request) => {
     const { id } = request.params as { id: string };
     const { sessionId } = request.query as { sessionId?: string };
-    const runs = await directory.listRuns(id);
+    const runs = await scopedDirectory(request).listRuns(id);
     return { runs: sessionId ? runs.filter((run) => run.sessionId === sessionId) : runs };
   });
 
@@ -532,6 +546,9 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
       view?: { activeStructure?: unknown };
     };
     const commands = normalizeCommands(body.commands ?? []);
+    // A viewer may read a transcript (the empty mount probe) but may not drive
+    // the agent: any command batch is a write.
+    if (commands.length > 0) await scope.requireWrite(request);
 
     // The request's scope — Principal, Project, and the Project's own adapter +
     // workspace — then the record's Session for the claimed threadId (resolved,
@@ -591,13 +608,21 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
   // structure (or none is open).
   app.get("/api/transport/active-structure", async (request) => {
     // A caller that names a scope gets that scope's view; the agent-side check
-    // (which names none) gets the most recent report.
-    const view = activeStructureFor(scope.writtenClaim(request));
+    // (which names none) gets the most recent report. In hosted mode an
+    // unscoped read has no user identity to key on yet (the environment-token
+    // slice adds it), so it answers "none" instead of leaking the newest view.
+    const written = scope.writtenClaim(request);
+    if (written.projectId !== null) await scope.requireRead(request);
+    if (written.projectId === null && typeof directory.roleOn === "function") {
+      return { path: null };
+    }
+    const view = activeStructureFor(written);
     return { path: view?.path ?? null };
   });
 
   // -- Run control -----------------------------------------------------------
   app.post("/api/transport/abort", async (request) => {
+    await scope.requireWrite(request);
     const body = (request.body ?? {}) as { reason?: string };
     const { environment, threadId } = await scope.acquire(request);
     const adapter = environment.adapter;
@@ -606,6 +631,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     // environment-wide fallback would also cancel an unrelated conversation —
     // and a scheduled run. A runtime without per-session control falls back.
     const sessionKey = canonicalSessionKey(adapter, threadId);
+    await scopedDirectory(request).assertSessionRead?.(sessionKey);
     if (typeof adapter.abortSession === "function") {
       adapter.abortSession(sessionKey, body.reason);
     } else {
@@ -624,6 +650,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
         .code(400)
         .send({ error: "approvalId and decision (approve|reject) are required" });
     }
+    await scope.requireWrite(request);
     const { environment } = await scope.acquire(request);
     const adapter = environment.adapter;
     // The adapter's method IS the capability; the conformance suite pins that it
@@ -666,6 +693,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     const adapter = environment.adapter;
     if (typeof adapter.subagents !== "function") return { subagents: [] };
     const sessionId = canonicalSessionKey(adapter, threadId);
+    await scopedDirectory(request).assertSessionRead?.(sessionId);
     try {
       return { subagents: await adapter.subagents(sessionId) };
     } catch (err) {
@@ -686,6 +714,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
       return reply.code(400).send({ error: "childId must be a single safe path segment" });
     }
     const sessionId = canonicalSessionKey(adapter, threadId);
+    await scopedDirectory(request).assertSessionRead?.(sessionId);
     if (typeof adapter.subagentTranscript !== "function") {
       return reply.code(404).send({ error: `runtime "${adapter.runtime}" has no subagent records` });
     }
@@ -801,7 +830,10 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
   const loadHpcEndpoints = async () => (await loadSettings(settingsPath)).hpc?.endpoints ?? [];
   const hpcPoller = createHpcPoller({
     records,
-    projects: async () => (await directory.listProjects()).map((project) => project.id),
+    // The poller is service-owned and reconciles EVERY Project, so it reads the
+    // record store directly — never the caller-scoped directory (which would
+    // hide other users' Projects in hosted mode).
+    projects: async () => (await records.listProjects()).map((project) => project.id),
     endpoints: loadHpcEndpoints,
     ssh,
   });
@@ -842,6 +874,9 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     // The watch needs only the canonical key: attaching must not mint a Session
     // row — the mount probe is what records the Session (docs/adr/0007).
     const sessionId = canonicalSessionKey(adapter, threadId);
+    // A member may watch only their OWN conversation; a not-yet-created session
+    // is allowed (the mount probe is about to record it).
+    await scopedDirectory(request).assertSessionRead?.(sessionId);
 
     reply.hijack();
     reply.raw.writeHead(200, { ...ndjsonHeaders(), ...corsHeaders(backend.cors) });
@@ -1016,7 +1051,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     const maxBytes = backend.workspaceLimits?.maxUploadBytes ?? DEFAULT_MAX_UPLOAD_BYTES;
     const declared = Number(request.headers["content-length"]);
 
-    return scope.withWorkspace(request, reply, async ({ principal, environment }) => {
+    return scope.withWorkspaceWrite(request, reply, async ({ principal, environment }) => {
       // The caps are checked only once the Project has a workspace, so a
       // deployment with none answers 503 rather than 413.
       if (Number.isFinite(declared)) {
@@ -1051,7 +1086,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
   app.post("/api/workspace/delete", async (request, reply) => {
     const { path } = request.query as { path?: string };
     if (!path) return reply.code(400).send({ error: "path is required" });
-    return scope.withWorkspace(request, reply, async ({ environment }) => {
+    return scope.withWorkspaceWrite(request, reply, async ({ environment }) => {
       // `delete` is optional in the seam (a read-only or NullWorkspace omits it);
       // the seam's own failures (not found, path error) are mapped by withWorkspace.
       if (typeof environment.workspace.delete !== "function") {

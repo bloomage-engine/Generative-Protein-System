@@ -59,12 +59,13 @@ export function registerWorktreeRoutes(app: FastifyInstance, deps: WorktreeRoute
 
   // -- List a Project's worktrees -------------------------------------------
   app.get("/api/worktrees", async (request) => {
-    const claim = await scope.claim(request);
+    const claim = await scope.requireRead(request);
+    const projectDirectory = directory.forPrincipal(claim.principal);
     // `main` is always listed: the Project root IS its main worktree, even
     // before any repository exists on disk (docs/adr/0025).
-    await directory.ensureWorktree(claim.projectId);
+    await projectDirectory.ensureWorktree(claim.projectId);
     const includeArchived = (request.query as { includeArchived?: string }).includeArchived === "1";
-    const rows = await directory.listWorktrees(claim.projectId, { includeArchived });
+    const rows = await projectDirectory.listWorktrees(claim.projectId, { includeArchived });
 
     // Decorate with on-disk state only when the Project actually has a
     // repository — a listing must never create one. An unsafe claimed id is
@@ -109,7 +110,8 @@ export function registerWorktreeRoutes(app: FastifyInstance, deps: WorktreeRoute
 
   // -- Create a worktree (initializes the repository lazily) ----------------
   app.post("/api/worktrees", async (request, reply) => {
-    const claim = await scope.claim(request);
+    const claim = await scope.requireWrite(request);
+    const projectDirectory = directory.forPrincipal(claim.principal);
     const body = (request.body ?? {}) as { name?: unknown; branch?: unknown; base?: unknown };
     if (!isSafeProjectId(claim.projectId)) {
       return reply.code(400).send({ error: `unsafe project id: ${claim.projectId}` });
@@ -128,7 +130,7 @@ export function registerWorktreeRoutes(app: FastifyInstance, deps: WorktreeRoute
     await mkdir(dir, { recursive: true });
     await ensureRepo(git, dir);
 
-    const id = await directory.mintWorktreeId(claim.projectId, name);
+    const id = await projectDirectory.mintWorktreeId(claim.projectId, name);
     const branch = (typeof body.branch === "string" && body.branch.trim()) || id;
     const base = (typeof body.base === "string" && body.base.trim()) || "main";
     const path = worktreeDir(claim.projectId, id)!;
@@ -146,7 +148,7 @@ export function registerWorktreeRoutes(app: FastifyInstance, deps: WorktreeRoute
     }
 
     try {
-      const worktree = await directory.addWorktree(claim.projectId, { id, name, branch });
+      const worktree = await projectDirectory.addWorktree(claim.projectId, { id, name, branch });
       return reply.code(201).send({ worktree });
     } catch (err) {
       // The record is authoritative: a failed row write must not leave an
@@ -163,7 +165,8 @@ export function registerWorktreeRoutes(app: FastifyInstance, deps: WorktreeRoute
 
   // -- Rename a worktree -----------------------------------------------------
   app.post("/api/worktrees/:id/rename", async (request, reply) => {
-    const claim = await scope.claim(request);
+    const claim = await scope.requireWrite(request);
+    const projectDirectory = directory.forPrincipal(claim.principal);
     const { id } = request.params as { id: string };
     if (id === DEFAULT_WORKTREE_ID) {
       return reply.code(403).send({ error: "the main worktree cannot be renamed" });
@@ -171,43 +174,46 @@ export function registerWorktreeRoutes(app: FastifyInstance, deps: WorktreeRoute
     const body = (request.body ?? {}) as { name?: unknown };
     const name = typeof body.name === "string" ? body.name.trim() : "";
     if (!name) return reply.code(400).send({ error: "name is required" });
-    if (!(await directory.findWorktree(claim.projectId, id))) {
+    if (!(await projectDirectory.findWorktree(claim.projectId, id))) {
       return reply.code(404).send({ error: `worktree not found: ${id}` });
     }
-    return { worktree: await directory.renameWorktree(claim.projectId, id, name) };
+    return { worktree: await projectDirectory.renameWorktree(claim.projectId, id, name) };
   });
 
   // -- Archive / unarchive (reversible) -------------------------------------
   app.post("/api/worktrees/:id/archive", async (request, reply) => {
-    const claim = await scope.claim(request);
+    const claim = await scope.requireWrite(request);
+    const projectDirectory = directory.forPrincipal(claim.principal);
     const { id } = request.params as { id: string };
     if (id === DEFAULT_WORKTREE_ID) {
       return reply.code(403).send({ error: "the main worktree cannot be archived" });
     }
-    if (!(await directory.findWorktree(claim.projectId, id))) {
+    if (!(await projectDirectory.findWorktree(claim.projectId, id))) {
       return reply.code(404).send({ error: `worktree not found: ${id}` });
     }
     // An archived worktree's adapter/workspace is no longer reachable, so drop
     // its cached environment (best-effort — the record change is the truth).
     await releaseEnvironment(environments, claim.principal, claim.projectId, id);
-    return { worktree: await directory.archiveWorktree(claim.projectId, id) };
+    return { worktree: await projectDirectory.archiveWorktree(claim.projectId, id) };
   });
 
   app.post("/api/worktrees/:id/unarchive", async (request, reply) => {
-    const claim = await scope.claim(request);
+    const claim = await scope.requireWrite(request);
+    const projectDirectory = directory.forPrincipal(claim.principal);
     const { id } = request.params as { id: string };
     if (id === DEFAULT_WORKTREE_ID) {
       return reply.code(403).send({ error: "the main worktree cannot be unarchived" });
     }
-    if (!(await directory.findWorktree(claim.projectId, id))) {
+    if (!(await projectDirectory.findWorktree(claim.projectId, id))) {
       return reply.code(404).send({ error: `worktree not found: ${id}` });
     }
-    return { worktree: await directory.unarchiveWorktree(claim.projectId, id) };
+    return { worktree: await projectDirectory.unarchiveWorktree(claim.projectId, id) };
   });
 
   // -- Delete (irreversible; the checkout is removed) -----------------------
   app.post("/api/worktrees/:id/delete", async (request, reply) => {
-    const claim = await scope.claim(request);
+    const claim = await scope.requireWrite(request);
+    const projectDirectory = directory.forPrincipal(claim.principal);
     const { id } = request.params as { id: string };
     if (!isSafeProjectId(claim.projectId)) {
       return reply.code(400).send({ error: `unsafe project id: ${claim.projectId}` });
@@ -215,7 +221,7 @@ export function registerWorktreeRoutes(app: FastifyInstance, deps: WorktreeRoute
     if (id === DEFAULT_WORKTREE_ID) {
       return reply.code(403).send({ error: "the main worktree cannot be deleted" });
     }
-    const row = await directory.findWorktree(claim.projectId, id);
+    const row = await projectDirectory.findWorktree(claim.projectId, id);
     if (!row) {
       return reply.code(404).send({ error: `worktree not found: ${id}` });
     }
@@ -245,7 +251,7 @@ export function registerWorktreeRoutes(app: FastifyInstance, deps: WorktreeRoute
       }
     }
 
-    await directory.deleteWorktree(claim.projectId, id);
+    await projectDirectory.deleteWorktree(claim.projectId, id);
     return { ok: true };
   });
 }
