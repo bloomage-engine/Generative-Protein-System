@@ -261,6 +261,10 @@ export async function warmWorkbench(base, opts = {}) {
 export async function mockWorkbenchSurfaces(page, opts = {}) {
   const { watch = true, commands = true } = opts;
   const transportPosts = [];
+  // The workbench's hosted-auth gate probes this on every load. 404 = the
+  // service has no auth routes (single-user), which the gate treats as
+  // "continue"; the e2e suite runs without an enterprise backend.
+  await page.route("**/api/auth/me*", (route) => route.fulfill({ status: 404, body: "" }));
   await page.route("**/api/transport*", async (route) => {
     if (route.request().method() !== "POST") return route.continue();
     transportPosts.push(route.request().url());

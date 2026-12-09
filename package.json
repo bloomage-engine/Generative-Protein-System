@@ -14,7 +14,7 @@
   ],
   "scripts": {
     "dev": "concurrently -k -n service,web -c blue,green \"npm run dev:service\" \"npm run dev:web\"",
-    "build": "npm run build -w @gps/record && npm run build -w @gps/transport && npm run build -w @gps/workspace && npm run build -w @gps/cron && npm run build -w @gps/hpc && npm run build -w @gps/contract-tests && npm run build -w @gps/transport-client && npm run build -w @gps/molstar-viewer && npm run build -w @gps/msa-viewer && npm run build -w @gps/transport-openclaw && npm run build -w @gps/transport-dsh && npm run build -w @gps/transport-service && npm run typecheck:tests",
+    "build": "npm run build -w @gps/record && npm run build -w @gps/transport && npm run build -w @gps/workspace && npm run build -w @gps/cron && npm run build -w @gps/hpc && npm run build -w @gps/contract-tests && npm run build -w @gps/transport-client && npm run build -w @gps/molstar-viewer && npm run build -w @gps/msa-viewer && npm run build -w @gps/transport-openclaw && npm run build -w @gps/transport-dsh && npm run build -w @gps/transport-service && npm run build -w @gps/transport-service-enterprise && npm run typecheck:tests",
     "typecheck:tests": "tsc -p tsconfig.tests.json",
     "build:web:standalone": "cross-env NEXT_OUTPUT=standalone npm run build -w @gps/web",
     "dev:web": "npm run dev -w @gps/web",

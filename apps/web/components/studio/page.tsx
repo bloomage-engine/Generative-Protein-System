@@ -76,6 +76,17 @@ export function StudioPage({
 
     void (async () => {
       try {
+        // Hosted deployments gate the workbench behind login. A 401 sends the
+        // browser to the sign-in page with the current scope as `next`; a 404
+        // means the service has no auth routes (single-user), so continue.
+        const auth = await fetch("/api/auth/me", { cache: "no-store" });
+        if (auth.status === 401) {
+          const next = `${window.location.pathname}${window.location.search}`;
+          window.location.replace(`/login?next=${encodeURIComponent(next)}`);
+          return;
+        }
+        if (cancelled) return;
+
         const { projects, defaultProjectId } = await fetchProjectsOverview(api);
         if (cancelled) return;
         s().setProjects(projects);

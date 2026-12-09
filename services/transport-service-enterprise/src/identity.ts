@@ -1,0 +1,196 @@
+/// <reference path="./node-sqlite.d.ts" />
+/**
+ * The hosted identity store: accounts and their credential state.
+ *
+ * This is the ONE table set the enterprise module owns directly (the record
+ * vocabulary stays in the `RecordStore` seam). It is deliberately tiny — the
+ * design's membership/invite/share/ledger tables land in later slices — but
+ * every column here is already the one the design names
+ * (docs/design/multi-user-deployment.md §3.1, §4.2).
+ *
+ * SQLite is the store because the service is one process on one server: WAL
+ * mode, no network dependency, and a backup is one file. `node:sqlite` ships
+ * with Node 22.5+ (the deployment's Node 24 has it), so this adds no native
+ * dependency.
+ */
+import { randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+export type UserRole = "user" | "admin";
+
+export interface UserRow {
+  id: string;
+  email: string;
+  displayName: string;
+  passwordHash: string;
+  role: UserRole;
+  disabled: boolean;
+  tokenVersion: number;
+  createdAt: string;
+}
+
+export interface CreateUserInput {
+  email: string;
+  displayName: string;
+  passwordHash: string;
+  role?: UserRole;
+}
+
+/** A duplicate email is a caller mistake, not a server fault. */
+export class IdentityConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "IdentityConflictError";
+  }
+}
+
+export interface IdentityStore {
+  createUser(input: CreateUserInput): Promise<UserRow>;
+  getUserByEmail(email: string): Promise<UserRow | null>;
+  getUserById(id: string): Promise<UserRow | null>;
+  listUsers(): Promise<UserRow[]>;
+  countUsers(): Promise<number>;
+  /** Replace the hash and invalidate every existing token (bump `token_version`). */
+  updatePassword(id: string, passwordHash: string): Promise<UserRow>;
+  /** Disable/enable an account; disabling also invalidates its tokens. */
+  setDisabled(id: string, disabled: boolean): Promise<UserRow>;
+  /** Change the system role; bumps `token_version` so the new role takes effect. */
+  setRole(id: string, role: UserRole): Promise<UserRow>;
+  close(): void;
+}
+
+export interface IdentityStoreOptions {
+  /** Injectable clock so tests are deterministic. */
+  now?: () => string;
+  /** Injectable id factory so tests are deterministic. */
+  newId?: () => string;
+}
+
+/** The single canonical spelling of an email, everywhere. */
+export function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+export function openIdentityStore(
+  path: string,
+  options: IdentityStoreOptions = {},
+): IdentityStore {
+  mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path, { timeout: 5000 });
+  db.exec("PRAGMA journal_mode = WAL;");
+  db.exec("PRAGMA foreign_keys = ON;");
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id            TEXT PRIMARY KEY,
+      email         TEXT NOT NULL UNIQUE,
+      display_name  TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      role          TEXT NOT NULL CHECK (role IN ('user','admin')),
+      disabled      INTEGER NOT NULL DEFAULT 0,
+      token_version INTEGER NOT NULL DEFAULT 1,
+      created_at    TEXT NOT NULL
+    );
+  `);
+
+  const now = options.now ?? (() => new Date().toISOString());
+  const newId =
+    options.newId ?? (() => `user-${randomBytes(12).toString("hex")}`);
+
+  const getUserById = async (id: string): Promise<UserRow | null> => {
+    const row = db.prepare("SELECT * FROM users WHERE id = ?").get(id);
+    return row ? toUser(row) : null;
+  };
+
+  const requireUser = async (id: string): Promise<UserRow> => {
+    const user = await getUserById(id);
+    if (!user) throw new Error(`user not found: ${id}`);
+    return user;
+  };
+
+  return {
+    async createUser(input) {
+      const email = normalizeEmail(input.email);
+      if (!email.includes("@")) throw new IdentityConflictError("a valid email is required");
+      const displayName = input.displayName.trim();
+      if (!displayName) throw new IdentityConflictError("a display name is required");
+      const id = newId();
+      const createdAt = now();
+      try {
+        db.prepare(
+          `INSERT INTO users
+             (id, email, display_name, password_hash, role, disabled, token_version, created_at)
+           VALUES (?, ?, ?, ?, ?, 0, 1, ?)`,
+        ).run(id, email, displayName, input.passwordHash, input.role ?? "user", createdAt);
+      } catch (err) {
+        if (String((err as Error).message).includes("UNIQUE")) {
+          throw new IdentityConflictError(`email already in use: ${email}`);
+        }
+        throw err;
+      }
+      return (await getUserById(id))!;
+    },
+
+    async getUserByEmail(email) {
+      const row = db.prepare("SELECT * FROM users WHERE email = ?").get(normalizeEmail(email));
+      return row ? toUser(row) : null;
+    },
+
+    getUserById,
+
+    async listUsers() {
+      return db
+        .prepare("SELECT * FROM users ORDER BY created_at ASC, id ASC")
+        .all()
+        .map(toUser);
+    },
+
+    async countUsers() {
+      const row = db.prepare("SELECT COUNT(*) AS n FROM users").get();
+      return Number(row?.["n"] ?? 0);
+    },
+
+    async updatePassword(id, passwordHash) {
+      db.prepare(
+        "UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?",
+      ).run(passwordHash, id);
+      return requireUser(id);
+    },
+
+    async setDisabled(id, disabled) {
+      const flag = disabled ? 1 : 0;
+      db.prepare(
+        `UPDATE users
+            SET token_version = token_version + CASE WHEN ? = 1 AND disabled = 0 THEN 1 ELSE 0 END,
+                disabled = ?
+          WHERE id = ?`,
+      ).run(flag, flag, id);
+      return requireUser(id);
+    },
+
+    async setRole(id, role) {
+      db.prepare(
+        "UPDATE users SET role = ?, token_version = token_version + 1 WHERE id = ?",
+      ).run(role, id);
+      return requireUser(id);
+    },
+
+    close() {
+      db.close();
+    },
+  };
+}
+
+function toUser(row: Record<string, unknown>): UserRow {
+  return {
+    id: String(row["id"]),
+    email: String(row["email"]),
+    displayName: String(row["display_name"]),
+    passwordHash: String(row["password_hash"]),
+    role: row["role"] === "admin" ? "admin" : "user",
+    disabled: Number(row["disabled"]) !== 0,
+    tokenVersion: Number(row["token_version"]),
+    createdAt: String(row["created_at"]),
+  };
+}

@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { FastifyInstance } from "fastify";
 import {
   createInMemoryRecordStore,
   createJsonlRecordStore,
@@ -65,6 +66,16 @@ export interface Backend {
    * Defaults to a fresh in-memory store, which is only useful in tests.
    */
   records?: RecordStore;
+  /**
+   * The enterprise module's principal-aware directory. Absent = the single-user
+   * `createRecordDirectory()` over `records` (docs/design/multi-user-deployment.md).
+   */
+  directory?: import("./directory.js").RecordDirectory;
+  /**
+   * Extra routes the enterprise module owns (auth, admin, invites). Registered
+   * after the service's own routes, so the shared preHandler applies to them.
+   */
+  registerRoutes?: (app: FastifyInstance) => Promise<void> | void;
   /** The default Project and Agent a Session is filed under when unspecified. */
   recordDefaults?: RecordDefaults;
   /** Declared traits of the selected runtime (drives `/approve`, UI hints). */
@@ -96,9 +107,12 @@ export interface Backend {
   mcpProbe?: import("./mcp/probe.js").McpProber;
 }
 
-/** The out-of-tree contract a private enterprise module implements. */
+/** The contract a multi-user backend module implements (in-repo or out of tree). */
 export interface EnterpriseModule {
-  createBackend(env: NodeJS.ProcessEnv): Promise<Backend>;
+  createBackend(
+    env: NodeJS.ProcessEnv,
+    plugins?: readonly RuntimePlugin[],
+  ): Promise<Backend>;
 }
 
 const DEFAULT_RUNTIME = "dsh";
@@ -224,9 +238,21 @@ export async function createBackend(
   const specifier = env.GPS_ENTERPRISE_MODULE;
   if (specifier) {
     const mod = (await import(specifier)) as EnterpriseModule;
-    return mod.createBackend(env);
+    return mod.createBackend(env, plugins);
   }
   return localBackend(env, plugins);
+}
+
+/**
+ * The complete single-user backend. Exported so the in-repo enterprise module
+ * can COMPOSE it (records, environments, settings) and override only identity
+ * and routes, instead of re-implementing the runtime wiring.
+ */
+export async function createLocalBackend(
+  env: NodeJS.ProcessEnv = process.env,
+  preloaded?: readonly RuntimePlugin[],
+): Promise<Backend> {
+  return localBackend(env, preloaded);
 }
 
 async function localBackend(

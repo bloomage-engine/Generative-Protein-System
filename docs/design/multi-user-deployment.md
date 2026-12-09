@@ -3,6 +3,14 @@
 Status: proposed. The decisions this document implements will be frozen as an
 ADR alongside the first implementation phase.
 
+Implementation status (2026-12): **slice 1 (hosted identity) is implemented** on
+`user_system` — the in-repo module `services/transport-service-enterprise`, the
+`Backend.registerRoutes` / `Backend.directory` seams, Argon2id + HS256 login,
+the SQLite identity store, and the web login gate. Project membership/ACL, the
+SQLite record store, per-user environments, the sandbox and model quotas are
+NOT implemented yet; until the ACL lands, the module logs a warning and must not
+be exposed to more than one user.
+
 This is the implementation-level contract for running one Generative Protein
 System deployment for a team: local accounts, per-user Projects, explicit
 sharing, concurrent editing, and hard isolation between users who do not share
@@ -362,6 +370,8 @@ export interface Backend {
   // …existing fields unchanged
   /** Enterprise: the principal-aware directory. Absent = createRecordDirectory(). */
   directory?: RecordDirectory;
+  /** Enterprise: routes the module owns (auth, admin, invites). */
+  registerRoutes?: (app: FastifyInstance) => Promise<void> | void;
 }
 ```
 

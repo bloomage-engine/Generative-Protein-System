@@ -1,0 +1,22 @@
+/**
+ * The in-repo multi-user backend, loaded through `GPS_ENTERPRISE_MODULE`.
+ *
+ * The service dynamically imports this package by specifier, so nothing in the
+ * single-user product statically depends on it. Exports are explicit (the
+ * repository's no-`export *` rule).
+ */
+export { createBackend } from "./backend.js";
+export { registerAuthRoutes } from "./auth-routes.js";
+export {
+  IdentityConflictError,
+  normalizeEmail,
+  openIdentityStore,
+  type CreateUserInput,
+  type IdentityStore,
+  type IdentityStoreOptions,
+  type UserRole,
+  type UserRow,
+} from "./identity.js";
+export { hashPassword, verifyPassword } from "./password.js";
+export { JwtPrincipalResolver } from "./principal.js";
+export { signToken, verifyToken, type IssueOptions, type TokenClaims } from "./tokens.js";

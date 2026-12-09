@@ -42,12 +42,13 @@ export interface ServiceHop {
   signal?: AbortSignal;
 }
 
-/** What a proxied answer needs: its type, length, name and freshness. */
+/** What a proxied answer needs: its type, length, name, freshness and session cookie. */
 const DEFAULT_FORWARD = [
   "content-type",
   "content-length",
   "content-disposition",
   "cache-control",
+  "set-cookie",
 ] as const;
 
 /** The upstream URL for a path. */
@@ -55,14 +56,34 @@ export function serviceUrl(path: string): string {
   return `${SERVICE_URL}${path}`;
 }
 
+/** The session cookie the hosted login sets (httpOnly; never read by client JS). */
+export const SESSION_COOKIE = "gps_token";
+
 /**
- * Forward the caller's `Authorization: Bearer <token>` upstream. A single-user
- * install sends none (there is no login); the hosted enterprise principal
- * resolver authenticates the bearer, so the proxy must not swallow it.
+ * The caller's credential for the upstream service.
+ *
+ * Hosted mode keeps the JWT in an httpOnly cookie, so the server-side hop is
+ * the ONLY place that can turn it into the `Authorization: Bearer` the service
+ * accepts. An explicit header still wins (a future CLI/token client), and a
+ * single-user install sends neither — there is no login there.
  */
-export function forwardedAuth(request: Request): Record<string, string> {
-  const auth = request.headers.get("authorization");
-  return auth ? { authorization: auth } : {};
+export function serviceAuth(request: Request): Record<string, string> {
+  const explicit = request.headers.get("authorization");
+  if (explicit) return { authorization: explicit };
+  const token = readCookie(request.headers.get("cookie"), SESSION_COOKIE);
+  return token ? { authorization: `Bearer ${token}` } : {};
+}
+
+/** One cookie from a `Cookie` header; first match wins. */
+export function readCookie(header: string | null, name: string): string | undefined {
+  if (!header) return undefined;
+  for (const part of header.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator < 0) continue;
+    if (part.slice(0, separator).trim() !== name) continue;
+    return part.slice(separator + 1).trim();
+  }
+  return undefined;
 }
 
 /**
@@ -76,7 +97,7 @@ export async function proxyToService(
 ): Promise<NextResponse> {
   const upstream = await requestStream(serviceUrl(hop.path), {
     method: hop.method ?? "GET",
-    headers: { ...forwardedAuth(request), ...hop.headers },
+    headers: { ...serviceAuth(request), ...hop.headers },
     forward: hop.forward ?? DEFAULT_FORWARD,
     ...(hop.signal !== undefined ? { signal: hop.signal } : {}),
     ...(hop.body !== undefined ? { body: hop.body } : {}),

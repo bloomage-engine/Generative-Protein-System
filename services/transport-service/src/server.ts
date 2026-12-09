@@ -102,6 +102,12 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
 
   app.decorateRequest("principal", null);
   app.addHook("preHandler", async (request, reply) => {
+    // Public routes (login/logout) must be reachable before a principal exists.
+    // Every other route keeps the same authenticated-by-default behavior; an
+    // enterprise deployment additionally refuses an undeclared route at
+    // registration (docs/design/multi-user-deployment.md §5.3).
+    const access = (request.routeOptions?.config as { access?: string } | undefined)?.access;
+    if (access === "public") return;
     const principal = await backend.principal.resolve({
       headers: request.headers as Record<string, string | undefined>,
       url: request.url,
@@ -146,10 +152,12 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
   // One in-flight run per session, and identity is record-owned: the store IS the
   // authority for Project/Session, and a runtime session key IS the Session id.
   const records = backend.records ?? createInMemoryRecordStore();
-  const directory = createRecordDirectory({
-    store: records,
-    ...(backend.recordDefaults ? { defaults: backend.recordDefaults } : {}),
-  });
+  const directory =
+    backend.directory ??
+    createRecordDirectory({
+      store: records,
+      ...(backend.recordDefaults ? { defaults: backend.recordDefaults } : {}),
+    });
   const defaultProjectId = backend.recordDefaults?.projectId ?? DEFAULT_RECORD_DEFAULTS.projectId;
   const settingsPath = backend.settingsPath ?? resolveSettingsPath(process.env);
   /** Drop every cached environment; the next acquisition rebuilds its binding. */
@@ -1053,6 +1061,11 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
       return { ok: true };
     });
   });
+
+  // Enterprise-owned routes (auth, admin, invites) register last, after the
+  // shared preHandler and the service's own routes. A single-user backend has
+  // no such surface, so this is a no-op there.
+  if (backend.registerRoutes) await backend.registerRoutes(app);
 
   return app;
 }

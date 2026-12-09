@@ -34,7 +34,7 @@ import { DEFAULT_RECORD_DEFAULTS } from "./directory.js";
 import { createServer } from "./server.js";
 import { applySettingsToEnv, loadSettings, resolveSettingsPath } from "./settings.js";
 
-export { createBackend, loadRuntimePlugins, localWorkspace, resolveRuntimePlugins, toRecordStoreLike } from "./composition.js";
+export { createBackend, createLocalBackend, loadRuntimePlugins, localWorkspace, resolveRuntimePlugins, toRecordStoreLike } from "./composition.js";
 export type { Backend, CorsConfig, EnterpriseModule } from "./composition.js";
 export { createServer } from "./server.js";
 // Re-exported so the `FastifyInstance.cronScheduler` decorator's module
