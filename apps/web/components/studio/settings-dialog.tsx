@@ -14,8 +14,10 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   DEFAULT_SETTINGS_API,
+  fetchCurrentUser,
   fetchSettings,
   updateSettings,
+  type CurrentUser,
   type RuntimeSettingsPatch,
 } from "@gps/transport-client";
 import { useStudioStore } from "@/store/studio-store";
@@ -23,6 +25,7 @@ import { HpcTab } from "@/components/studio/hpc-tab";
 import { McpTab } from "@/components/studio/mcp-tab";
 import { ModelSettings } from "@/components/studio/model-settings";
 import { SkillsTab } from "@/components/studio/skills-tab";
+import { UsersTab } from "@/components/studio/users-tab";
 
 export const SETTINGS_API = process.env.NEXT_PUBLIC_SETTINGS_URL ?? DEFAULT_SETTINGS_API;
 
@@ -37,8 +40,26 @@ export function SettingsDialog() {
   const [subagentsWindowCleared, setSubagentsWindowCleared] = React.useState(false);
   const [threadVisibleCount, setThreadVisibleCount] = React.useState("");
   const [threadVisibleCountCleared, setThreadVisibleCountCleared] = React.useState(false);
+  const [me, setMe] = React.useState<CurrentUser | null>(null);
   const [status, setStatus] = React.useState<Status>("idle");
   const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!open) return;
+    let active = true;
+    // Hosted deployments know the signed-in account; a single-user install
+    // answers 404 and simply has no Users tab.
+    fetchCurrentUser()
+      .then((user) => {
+        if (active) setMe(user);
+      })
+      .catch(() => {
+        if (active) setMe(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -117,6 +138,7 @@ export function SettingsDialog() {
             <TabsTrigger value="subagents">Subagents</TabsTrigger>
             <TabsTrigger value="thread">Thread</TabsTrigger>
             <TabsTrigger value="skills">Skills</TabsTrigger>
+            {me?.role === "admin" ? <TabsTrigger value="users">Users</TabsTrigger> : null}
             <TabsTrigger value="hpc">HPC</TabsTrigger>
             <TabsTrigger value="mcp">MCP</TabsTrigger>
           </TabsList>
@@ -236,6 +258,11 @@ export function SettingsDialog() {
           <TabsContent value="skills" className="min-h-0 overflow-y-auto pr-1">
             <SkillsTab projectId={projectId} />
           </TabsContent>
+          {me?.role === "admin" ? (
+            <TabsContent value="users" className="min-h-0 overflow-y-auto pr-1">
+              <UsersTab selfId={me.id} />
+            </TabsContent>
+          ) : null}
           <TabsContent value="hpc" className="min-h-0 overflow-y-auto pr-1">
             <HpcTab projectId={projectId} />
           </TabsContent>

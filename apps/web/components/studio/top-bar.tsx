@@ -5,6 +5,7 @@ import { TopBarSearch } from "./top-bar-search";
 import { TabStrip } from "./tab-strip";
 import { PanelToggles } from "./panel-toggles";
 import { ThemeMenu } from "./theme-menu";
+import { UserMenu } from "./user-menu";
 
 export function TopBar() {
   return (
@@ -18,6 +19,7 @@ export function TopBar() {
       <div className="mx-1 h-5 w-px bg-border" />
       <PanelToggles />
       <div className="mx-1 h-5 w-px bg-border" />
+      <UserMenu />
       <ThemeMenu />
     </header>
   );

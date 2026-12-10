@@ -107,6 +107,23 @@ export {
   type ShareLink,
 } from "./members.js";
 export {
+  DEFAULT_ADMIN_USERS_API,
+  DEFAULT_AUTH_LOGOUT_API,
+  DEFAULT_AUTH_ME_API,
+  DEFAULT_AUTH_PASSWORD_API,
+  changePassword,
+  createAdminUser,
+  fetchAdminUsers,
+  fetchCurrentUser,
+  logout,
+  resetAdminUserPassword,
+  setAdminUserDisabled,
+  setAdminUserRole,
+  type AdminRole,
+  type AdminUser,
+  type CurrentUser,
+} from "./admin.js";
+export {
   DEFAULT_WORKTREES_API,
   DEFAULT_WORKTREE_ID,
   fetchWorktrees,

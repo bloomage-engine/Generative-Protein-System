@@ -3,19 +3,19 @@
 Status: proposed. The decisions this document implements will be frozen as an
 ADR alongside the first implementation phase.
 
-Implementation status (2026-12): **slices 1–3 (hosted identity + Project ACL +
-sharing) are implemented** on `user_system` — the in-repo module
-`services/transport-service-enterprise`, the `Backend.registerRoutes` /
-`Backend.directory` seams, Argon2id + HS256 login, the SQLite identity store,
-the web login gate, the principal-aware ACL directory (membership roles,
-private Sessions, 404 for non-members), owner-managed members (add an existing
-account by email, viewer/editor roles, remove), and TWO invitation channels: a
-revocable open join link (`/join?token=…`, any signed-in account) and an
-email-bound invite (only the matching address can accept; pending invites appear
-in the Projects pane's inbox). SMTP delivery is not wired — the owner copies the
-link. The SQLite RECORD store, per-user environments, the sandbox/egress policy
-and model quotas are NOT implemented yet; the module warns on boot that an agent
-still runs with the deployment's filesystem view.
+Implementation status (2026-12): **slices 1–4 (hosted identity + Project ACL +
+sharing + account administration) are implemented** on `user_system` — the
+in-repo module `services/transport-service-enterprise`, the
+`Backend.registerRoutes` / `Backend.directory` seams, Argon2id + HS256 login,
+the SQLite identity store, the web login gate, the principal-aware ACL
+directory (membership roles, private Sessions, 404 for non-members), owner-managed
+members (add an existing account by email, viewer/editor roles, remove), TWO
+invitation channels (a revocable open join link and an email-bound invite with
+an in-app inbox), a manager-only Settings → Users tab (create/disable/role/reset)
+and a top-bar account menu (password change/logout). SMTP delivery is not wired —
+the owner copies the link. The SQLite RECORD store, per-user environments, the
+sandbox/egress policy and model quotas are NOT implemented yet; the module warns
+on boot that an agent still runs with the deployment's filesystem view.
 
 This is the implementation-level contract for running one Generative Protein
 System deployment for a team: local accounts, per-user Projects, explicit
@@ -907,8 +907,10 @@ key), only recorded.
 | model selector | shows remaining daily points; refuses a pool run when the grant or company cap is exhausted |
 | Settings → MCP/HPC | admin-only tabs; project binding still owner-editable if it needs no credentials |
 | Settings → Skills | project skills installed by editor+; global roots read-only |
+| Settings → Users | manager-only: create an account, disable/enable, change role, reset password |
+| top bar → account menu | signed-in name/role, change password, log out (hosted only) |
 | file editor | ETag save, 409 dialog (overwrite / save as copy / discard), "last modified by" |
-| admin pages | user management, daily points, usage reports, company cap, audit log |
+| admin pages | usage reports, company cap, audit log (model quota slice) |
 | `lib/service-proxy.ts` | cookie→Bearer helper, `etag` in forwarded response headers |
 
 A failed call with 401 anywhere sends the user to login with the current
