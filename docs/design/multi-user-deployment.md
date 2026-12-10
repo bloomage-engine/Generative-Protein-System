@@ -3,23 +3,23 @@
 Status: proposed. The decisions this document implements will be frozen as an
 ADR alongside the first implementation phase.
 
-Implementation status (2026-12): **slices 1–8 (hosted identity + Project ACL +
+Implementation status (2026-12): **slices 1–9 (hosted identity + Project ACL +
 sharing + account administration + the dsh sandbox + per-user environments + the
-model gateway + model points) are implemented** on `user_system` — the in-repo
-module `services/transport-service-enterprise`, the `Backend.registerRoutes` /
-`Backend.directory` / `EnterprisePreparation` seams, Argon2id + HS256 login, the
-SQLite identity store, the web login gate, the principal-aware ACL directory,
-owner-managed members, TWO invitation channels, a manager-only Settings → Users
-tab, a top-bar account menu, a bubblewrap sandbox, per-user environments, a
-loopback **model gateway** that keeps the company provider credential in the
-service, and **model points**: a daily grant per user (default 100), a company
-daily cap (`GPS_MODEL_DAILY_COMPANY_POINTS`, default 2000), a `usage_ledger` +
-`model_prices` table, gateway admission/charge by actual usage, and the Settings
-→ Users tab showing today's used/remaining per user with an editable daily
-allowance. **BYO keys and a price-editing UI are NOT implemented yet** (prices
-default to 1/1 point per 1k tokens and are editable through
-`/api/admin/model-prices`); the price list, LRU cap, SQLite RECORD store and the
-deployment-level egress allowlist remain follow-ups.
+model gateway + model points + BYO keys) are implemented** on `user_system` —
+the in-repo module `services/transport-service-enterprise`, the
+`Backend.registerRoutes` / `Backend.directory` / `EnterprisePreparation` seams,
+Argon2id + HS256 login, the SQLite identity store, the web login gate, the
+principal-aware ACL directory, owner-managed members, TWO invitation channels,
+a manager-only Settings → Users tab, a top-bar account menu, a bubblewrap
+sandbox, per-user environments, a loopback **model gateway** that keeps the
+company provider credential in the service, **model points** (daily grant,
+company cap, usage ledger, gateway admission/charge, admin usage/allowance UI),
+and **BYO keys**: a user stores their own key for an approved, configured
+provider in their own harness home; the environment builder then skips the
+gateway for that provider, so calls use the user's key and charge no points. A
+price-editing UI is NOT built (prices default to 1/1 point per 1k tokens and are
+editable through `/api/admin/model-prices`); the per-user environment LRU, the
+SQLite RECORD store and the deployment-level egress allowlist remain follow-ups.
 
 This is the implementation-level contract for running one Generative Protein
 System deployment for a team: local accounts, per-user Projects, explicit
@@ -868,15 +868,18 @@ environment token and the route's ACL does the rest.
 
 ### 10.6 Model quota management — points, BYO keys, company cap
 
-> Implementation note (2026-12): **channel 1 (company pool) is implemented** —
-> the gateway checks the user's remaining daily points and the company cap
+> Implementation note (2026-12): **channels 1 and 2 are implemented.** Channel 1
+> (company pool) checks the user's remaining daily points and the company cap
 > before forwarding, and charges the response's usage into `usage_ledger`
 > (`ceil(tokens/1000) * price`, default 1/1 point per 1k, tables
-> `user_allowances` / `model_prices`). The admin Settings → Users tab shows
-> today's used/remaining and edits the daily grant; `/api/admin/model-prices`
-> edits prices (no UI yet). **BYO keys are NOT built**: every provider call uses
-> the company pool. The gateway charges after the response, so a call that
-> crosses zero still completes (a bounded overshoot); later calls are 429.
+> `user_allowances` / `model_prices`). Channel 2 (BYO) stores the user's key in
+> their own harness home through the runtime model admin (`user_byo_providers`
+> records the switch); when the ACTIVE provider is BYO, the environment builder
+> skips the gateway, so the call uses the user's key and charges no points.
+> The admin Settings → Users tab shows today's used/remaining and edits the daily
+> grant; `/api/admin/model-prices` edits prices (no UI yet). The gateway charges
+> after the response, so a call that crosses zero still completes (a bounded
+> overshoot); later calls are 429.
 
 Three channels, one ledger:
 

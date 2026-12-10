@@ -26,6 +26,22 @@ import type { Principal, RuntimeBinding } from "@gps/transport";
 import type { EnterprisePreparation } from "@gps/transport-service";
 import { signModelToken } from "./model-gateway.js";
 
+/**
+ * The BYO state the enterprise backend installs: which providers a user runs on
+ * their own key. When the ACTIVE provider is in that list, the environment skips
+ * the model gateway (no pool charge); the user's key lives in their own home.
+ */
+export interface ByoState {
+  enabled(userId: string): Promise<string[]>;
+  activeProvider(): Promise<string | null>;
+}
+
+let byoState: ByoState | null = null;
+
+export function setByoState(state: ByoState | null): void {
+  byoState = state;
+}
+
 /** The repo/packaged launcher, resolved from this module (src or dist). */
 export function sandboxLauncherPath(): string {
   return fileURLToPath(new URL("../sandbox/dsh-sandbox.mjs", import.meta.url));
@@ -93,13 +109,17 @@ function perUserEnvironment(
     await mkdir(home, { recursive: true });
     await mkdir(transcript, { recursive: true });
     const gatewayUrl = env.GPS_MODEL_GATEWAY_URL;
-    await seedHarnessConfig(globalHome, home, Boolean(gatewayUrl));
+    const enabledByo = byoState ? await byoState.enabled(principal.id) : [];
+    const activeProvider = byoState ? await byoState.activeProvider() : null;
+    const byo = activeProvider !== null && enabledByo.includes(activeProvider);
+    const viaGateway = Boolean(gatewayUrl) && !byo;
+    await seedHarnessConfig(globalHome, home, viaGateway);
     const launchEnv: NodeJS.ProcessEnv = {
       ...env,
       DSH_HOME: home,
       DSH_TRANSCRIPT_DIR: transcript,
     };
-    if (gatewayUrl) {
+    if (viaGateway && gatewayUrl) {
       if (!env.GPS_AUTH_SECRET) {
         throw new Error("GPS_AUTH_SECRET is required to mint model-gateway tokens");
       }
@@ -109,6 +129,11 @@ function perUserEnvironment(
         { sub: principal.id, pid: projectId, wid: worktreeId },
         env.GPS_AUTH_SECRET,
       );
+    } else if (byo) {
+      // BYO: no gateway vars; the child uses the provider route + the user's own
+      // credential in this home (never the company pool).
+      delete launchEnv.GPS_MODEL_GATEWAY_URL;
+      delete launchEnv.GPS_MODEL_GATEWAY_TOKEN;
     }
     return launchEnv;
   };

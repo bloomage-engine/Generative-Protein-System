@@ -16,9 +16,12 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
   DEFAULT_MODELS_API,
+  disableByoProvider,
   discoverModels,
+  fetchByoProviders,
   fetchModelConfig,
   removeModelProvider,
+  saveByoProvider,
   saveModelProvider,
   selectModel,
 } from "@/lib/models-api";
@@ -341,6 +344,13 @@ export function ModelSettings({ api = DEFAULT_MODELS_API }: ModelSettingsProps):
   const [expanded, setExpanded] = React.useState<string | null>(null);
   const [form, setForm] = React.useState<{ mode: "add" | "edit"; provider?: RuntimeModelProvider } | null>(null);
   const [pendingRemove, setPendingRemove] = React.useState<string | null>(null);
+  const [byo, setByo] = React.useState<string[]>([]);
+  const [byoAvailable, setByoAvailable] = React.useState<boolean | null>(null);
+  const [byoProvider, setByoProvider] = React.useState("");
+  const [byoKey, setByoKey] = React.useState("");
+  const [byoBusy, setByoBusy] = React.useState(false);
+  const [byoError, setByoError] = React.useState<string | null>(null);
+  const [byoNotice, setByoNotice] = React.useState<string | null>(null);
 
   const load = React.useCallback(async (): Promise<void> => {
     setStatus("loading");
@@ -365,6 +375,55 @@ export function ModelSettings({ api = DEFAULT_MODELS_API }: ModelSettingsProps):
   React.useEffect(() => {
     void load();
   }, [load]);
+
+  React.useEffect(() => {
+    let active = true;
+    fetchByoProviders(api)
+      .then((providers) => {
+        if (!active) return;
+        setByo(providers);
+        setByoAvailable(true);
+      })
+      .catch(() => {
+        // A single-user install has no BYO route: hide the section.
+        if (active) setByoAvailable(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [api]);
+
+  const saveByo = async (): Promise<void> => {
+    if (!byoProvider || !byoKey.trim()) return;
+    setByoBusy(true);
+    setByoError(null);
+    setByoNotice(null);
+    try {
+      await saveByoProvider(api, byoProvider, byoKey.trim());
+      setByo(await fetchByoProviders(api));
+      setByoKey("");
+      setByoNotice("已启用自带密钥：该供应商的调用不再占用公司积分。");
+    } catch (err) {
+      setByoError(errorMessage(err));
+    } finally {
+      setByoBusy(false);
+    }
+  };
+
+  const disableByo = async (provider: string): Promise<void> => {
+    setByoBusy(true);
+    setByoError(null);
+    setByoNotice(null);
+    try {
+      await disableByoProvider(api, provider);
+      setByo(await fetchByoProviders(api));
+      setByoNotice("已切回公司积分池。");
+    } catch (err) {
+      setByoError(errorMessage(err));
+    } finally {
+      setByoBusy(false);
+    }
+  };
 
   const apply = async (fn: () => Promise<RuntimeModelConfig>, nextExpanded?: string): Promise<void> => {
     setStatus("busy");
@@ -401,6 +460,9 @@ export function ModelSettings({ api = DEFAULT_MODELS_API }: ModelSettingsProps):
       ? undefined
       : (config.providers.find((provider) => provider.id === config.active!.provider)?.name ??
         config.active.provider);
+  const configuredProviders = (config?.providers ?? []).filter((provider) => provider.configured);
+  const providerName = (id: string): string =>
+    config?.providers.find((provider) => provider.id === id)?.name ?? id;
 
   return (
     <div className="space-y-4">
@@ -432,6 +494,67 @@ export function ModelSettings({ api = DEFAULT_MODELS_API }: ModelSettingsProps):
           Refresh
         </Button>
       </div>
+
+      {byoAvailable ? (
+        <section className="space-y-2 rounded-md border p-3">
+          <h4 className="text-sm font-semibold">自带密钥（BYO）</h4>
+          <p className="text-xs text-muted-foreground">
+            用你自己的密钥调用已批准、且管理员已配置的供应商；不占公司积分，密钥只保存在你自己的运行目录里。
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              className="border-input bg-background h-8 rounded-md border px-2 text-xs"
+              value={byoProvider}
+              onChange={(event) => setByoProvider(event.target.value)}
+              disabled={byoBusy}
+            >
+              <option value="">选择已配置的供应商</option>
+              {configuredProviders.map((provider) => (
+                <option key={provider.id} value={provider.id}>
+                  {provider.name}
+                </option>
+              ))}
+            </select>
+            <Input
+              type="password"
+              autoComplete="off"
+              placeholder="你的 API Key"
+              value={byoKey}
+              onChange={(event) => setByoKey(event.target.value)}
+              className="h-8 max-w-64 text-xs"
+              disabled={byoBusy}
+            />
+            <Button
+              type="button"
+              size="sm"
+              className="h-8"
+              disabled={byoBusy || !byoProvider || !byoKey.trim()}
+              onClick={() => void saveByo()}
+            >
+              保存并使用
+            </Button>
+          </div>
+          {byo.length > 0 ? (
+            <ul className="text-muted-foreground space-y-1 text-xs">
+              {byo.map((provider) => (
+                <li key={provider} className="flex items-center justify-between gap-2">
+                  <span>{providerName(provider)} · 使用我的密钥</span>
+                  <button
+                    type="button"
+                    className="text-destructive underline-offset-2 hover:underline"
+                    disabled={byoBusy}
+                    onClick={() => void disableByo(provider)}
+                  >
+                    切回公司池
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {byoNotice ? <p className="text-primary text-xs">{byoNotice}</p> : null}
+          {byoError ? <p className="text-destructive text-xs">{byoError}</p> : null}
+        </section>
+      ) : null}
 
       {config !== null && config.diagnostics.length > 0 ? (
         <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs">

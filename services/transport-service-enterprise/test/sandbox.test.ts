@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { prepareSandbox, sandboxLauncherPath } from "../src/sandbox.js";
+import { prepareSandbox, sandboxLauncherPath, setByoState } from "../src/sandbox.js";
 
 /**
  * The sandbox contract: the service's preparation points every dsh binding at
@@ -85,8 +85,7 @@ test("the launch environment is a per-user harness home seeded from the deployme
   }
 });
 
-test("with the model gateway, a user home never receives the credential file", async () => {
-  const root = await mkdtemp(join(tmpdir(), "gps-user-gateway-"));
+test("with the model gateway, a user home never receives the credential file", async () => {  const root = await mkdtemp(join(tmpdir(), "gps-user-gateway-"));
   const globalHome = join(root, "global");
   const data = join(root, "data");
   await mkdir(globalHome, { recursive: true });
@@ -111,6 +110,43 @@ test("with the model gateway, a user home never receives the credential file", a
     assert.equal(existsSync(join(home, "settings.yaml")), true);
     assert.equal(existsSync(join(home, ".credentials.yaml")), false);
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("BYO for the active provider skips the gateway and keeps the user's key", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gps-user-byo-"));
+  const globalHome = join(root, "global");
+  const data = join(root, "data");
+  await mkdir(globalHome, { recursive: true });
+  await writeFile(join(globalHome, "settings.yaml"), "agent-default-model:\n  provider: active\n");
+  await writeFile(join(globalHome, ".credentials.yaml"), "refs:\n  KEY: company\n");
+  setByoState({
+    enabled: async () => ["active"],
+    activeProvider: async () => "active",
+  });
+  try {
+    const prep = prepareSandbox({
+      GPS_SANDBOX: "off",
+      DSH_HOME: globalHome,
+      GPS_DATA: data,
+      GPS_MODEL_GATEWAY_URL: "http://127.0.0.1:12345",
+      GPS_AUTH_SECRET: "gateway-secret-0123456789",
+    });
+    const env = await prep.environmentEnv!(
+      { id: "user-1", tenant: "user-1", displayName: "Alice", roles: ["researcher"], local: false },
+      "p1",
+      "main",
+    );
+    assert.equal(env.GPS_MODEL_GATEWAY_URL, undefined);
+    assert.equal(env.GPS_MODEL_GATEWAY_TOKEN, undefined);
+    // The user's own key comes from their home, not the company pool.
+    assert.equal(
+      existsSync(join(data, "users", "user-1", "dsh", ".credentials.yaml")),
+      true,
+    );
+  } finally {
+    setByoState(null);
     await rm(root, { recursive: true, force: true });
   }
 });

@@ -21,9 +21,10 @@ import { registerAuthRoutes } from "./auth-routes.js";
 import { openIdentityStore, type IdentityStore, type UserRow } from "./identity.js";
 import { registerMemberRoutes } from "./member-routes.js";
 import { startModelGateway, type ModelGateway, type ModelRoute, type ModelUsageMeter } from "./model-gateway.js";
+import { registerByoRoutes } from "./byo-routes.js";
 import { hashPassword } from "./password.js";
 import { JwtPrincipalResolver } from "./principal.js";
-import { prepareSandbox } from "./sandbox.js";
+import { prepareSandbox, setByoState } from "./sandbox.js";
 import { registerUsageRoutes } from "./usage-routes.js";
 
 const MIN_SECRET_LENGTH = 16;
@@ -90,6 +91,7 @@ export async function createBackend(
   const companyCap = positiveInt(env.GPS_MODEL_DAILY_COMPANY_POINTS) ?? 2000;
   const today = (): string => new Date().toISOString().slice(0, 10);
   let gateway: ModelGateway | null = null;
+  let modelConfig: (() => Promise<RuntimeModelConfig>) | null = null;
   if (runtimePlugin?.models && runtimePlugin.modelRoute) {
     const admin = runtimePlugin.models(env);
     let cached: { at: number; config: RuntimeModelConfig } | null = null;
@@ -99,6 +101,7 @@ export async function createBackend(
       }
       return cached.config;
     };
+    modelConfig = currentConfig;
     const resolveRoute = async (model: string): Promise<ModelRoute | null> => {
       const config = await currentConfig();
       const provider =
@@ -137,6 +140,10 @@ export async function createBackend(
     };
     gateway = await startModelGateway({ secret, resolveRoute, meter });
     env.GPS_MODEL_GATEWAY_URL = gateway.url;
+    setByoState({
+      enabled: (userId) => identity.listByoProviders(userId),
+      activeProvider: async () => (await currentConfig()).active?.provider ?? null,
+    });
     console.log(
       `[enterprise] model gateway on ${gateway.url}; company credentials stay in the service`,
     );
@@ -150,8 +157,8 @@ export async function createBackend(
     `[enterprise] hosted identity, Project ACL and the dsh sandbox are enabled (sandbox ${
       env.GPS_SANDBOX === "off" ? "OFF (evaluation only)" : "ON"
     }). Per-user harness homes are isolated; the model gateway enforces the daily points grant ` +
-      "and the company cap. BYO keys are NOT implemented yet; the deployment-level egress allowlist " +
-      "remains the operator's responsibility (GPS_EGRESS_ENFORCED).",
+      "and the company cap, and BYO keys are available per user/provider. The deployment-level " +
+      "egress allowlist remains the operator's responsibility (GPS_EGRESS_ENFORCED).",
   );
 
   return {
@@ -172,6 +179,15 @@ export async function createBackend(
           (await records.getProject(projectId))?.name ?? projectId,
       });
       registerUsageRoutes(app, { identity, companyCap });
+      if (runtimePlugin?.models && modelConfig) {
+        registerByoRoutes(app, {
+          identity,
+          dataRoot: dataDir(env),
+          env,
+          config: modelConfig,
+          models: (perUserEnv) => runtimePlugin.models!(perUserEnv),
+        });
+      }
       if (gateway) {
         app.addHook("onClose", async () => {
           await gateway?.close();

@@ -177,6 +177,9 @@ export interface IdentityStore {
     cacheWriteTokens: number;
     points: number;
   }): Promise<void>;
+  /** Providers the user has switched to their own key. */
+  listByoProviders(userId: string): Promise<string[]>;
+  setByoProvider(userId: string, provider: string, enabled: boolean): Promise<void>;
   close(): void;
 }
 
@@ -281,6 +284,12 @@ export function openIdentityStore(
     );
     CREATE INDEX IF NOT EXISTS usage_ledger_user_day ON usage_ledger(user_id, day);
     CREATE INDEX IF NOT EXISTS usage_ledger_day ON usage_ledger(day);
+    CREATE TABLE IF NOT EXISTS user_byo_providers (
+      user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      provider   TEXT NOT NULL,
+      enabled_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, provider)
+    );
   `);
 
   const now = options.now ?? (() => new Date().toISOString());
@@ -706,6 +715,28 @@ export function openIdentityStore(
         Math.max(0, Math.trunc(input.points)),
         now(),
       );
+    },
+
+    async listByoProviders(userId) {
+      return db
+        .prepare("SELECT provider FROM user_byo_providers WHERE user_id = ? ORDER BY provider")
+        .all(userId)
+        .map((row) => String(row["provider"]));
+    },
+
+    async setByoProvider(userId, provider, enabled) {
+      if (enabled) {
+        db.prepare(
+          `INSERT INTO user_byo_providers (user_id, provider, enabled_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(user_id, provider) DO NOTHING`,
+        ).run(userId, provider, now());
+      } else {
+        db.prepare("DELETE FROM user_byo_providers WHERE user_id = ? AND provider = ?").run(
+          userId,
+          provider,
+        );
+      }
     },
 
     close() {

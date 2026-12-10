@@ -82,3 +82,28 @@ export async function discoverModels(
   });
   return body.models;
 }
+
+/** Providers this user has switched to their own key. */
+export async function fetchByoProviders(api: string = DEFAULT_MODELS_API): Promise<string[]> {
+  const body = await request<{ providers: string[] }>(`${api}/byo`);
+  return body.providers;
+}
+
+/** Store the user's own key for an approved provider and enable BYO there. */
+export async function saveByoProvider(
+  api: string,
+  provider: string,
+  apiKey: string,
+): Promise<void> {
+  await request<{ ok: true }>(`${api}/byo`, {
+    method: "PUT",
+    body: JSON.stringify({ provider, apiKey }),
+  });
+}
+
+/** Switch a provider back to the company pool (the stored key is left alone). */
+export async function disableByoProvider(api: string, provider: string): Promise<void> {
+  await request<{ ok: true }>(`${api}/byo/${encodeURIComponent(provider)}`, {
+    method: "DELETE",
+  });
+}
