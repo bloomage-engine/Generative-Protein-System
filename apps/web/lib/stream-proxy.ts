@@ -28,8 +28,16 @@ import { Readable } from "node:stream";
 export interface StreamUpstream {
   /** The upstream status, forwarded verbatim. */
   status: number;
-  /** The named response headers the upstream actually sent. */
+  /** The named response headers the upstream actually sent (string-valued). */
   headers: Record<string, string>;
+  /**
+   * `Set-Cookie` values, kept as a LIST. Node represents this header as an
+   * array even when it appears once (it is the one header that cannot be comma
+   * joined — cookie values may contain commas), so a string-only forward
+   * silently drops the session cookie and every login loops back to /login.
+   * The caller must append them one by one.
+   */
+  setCookies: string[];
   /** The live body of a 2xx answer. `null` for any other status (see `errorText`). */
   body: ReadableStream<Uint8Array> | null;
   /** The buffered body of a non-2xx answer (always small: an error payload). */
@@ -61,7 +69,13 @@ export interface StreamUpstreamOptions {
 }
 
 /** A client that went away before the relay ever produced its answer. */
-const CANCELED: StreamUpstream = { status: 499, headers: {}, body: null, errorText: "" };
+const CANCELED: StreamUpstream = {
+  status: 499,
+  headers: {},
+  setCookies: [],
+  body: null,
+  errorText: "",
+};
 
 /** Issue `target` and resolve with its answer, streaming a 2xx body. */
 export async function requestStream(
@@ -106,9 +120,17 @@ export async function requestStream(
       answer = res;
       const status = res.statusCode ?? 502;
       const forwarded: Record<string, string> = {};
+      const setCookies: string[] = [];
       for (const name of options.forward ?? []) {
         const value = res.headers[name.toLowerCase()];
-        if (typeof value === "string") forwarded[name] = value;
+        if (typeof value === "string") {
+          forwarded[name] = value;
+        } else if (Array.isArray(value)) {
+          // `set-cookie` is the only header Node hands over as an array (it is
+          // not comma-joinable); keep every cookie for the caller to re-emit.
+          if (name.toLowerCase() === "set-cookie") setCookies.push(...value);
+          else forwarded[name] = value.join(", ");
+        }
       }
       if (status >= 200 && status < 300) {
         if (signal?.aborted) {
@@ -125,6 +147,7 @@ export async function requestStream(
         resolve({
           status,
           headers: forwarded,
+          setCookies,
           body: Readable.toWeb(res) as ReadableStream<Uint8Array>,
           errorText: "",
         });
@@ -144,6 +167,7 @@ export async function requestStream(
         resolve({
           status,
           headers: forwarded,
+          setCookies,
           body: null,
           errorText: Buffer.concat(chunks).toString("utf8"),
         });

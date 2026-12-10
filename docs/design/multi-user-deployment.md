@@ -1042,7 +1042,9 @@ revealing which Project exists.
    internal service); BYO keys restricted to approved endpoints; no arbitrary
    outbound access from an agent.
 6. **Transport**: every hop through `service-proxy.ts`; cookie→Bearer in one
-   helper; `if-match`/`etag` relayed; service never exposed beyond loopback.
+   helper; `if-match`/`etag` relayed; `Set-Cookie` relayed as a LIST (Node's
+   array-valued header — a string-only copy drops the session cookie and loops
+   the login back); service never exposed beyond loopback.
 7. **Secrets**: `GPS_AUTH_SECRET` from the environment; company provider keys
    only in the service (injected by the loopback model gateway, never copied
    into a user's home); BYO keys only in the owning user's home, never in the

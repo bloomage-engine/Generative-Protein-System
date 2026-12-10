@@ -108,8 +108,13 @@ export async function proxyToService(
   // answer that does not say otherwise gets `no-store`.
   if (headers["cache-control"] === undefined) headers["cache-control"] = "no-store";
 
-  return new NextResponse(upstream.body ?? upstream.errorText, {
+  const response = new NextResponse(upstream.body ?? upstream.errorText, {
     status: upstream.status,
     headers,
   });
+  // `Set-Cookie` is appended ONE BY ONE: a multi-cookie answer put through a
+  // plain object would be stringified into one malformed header, and the
+  // session cookie is exactly the header that must survive this hop verbatim.
+  for (const value of upstream.setCookies) response.headers.append("set-cookie", value);
+  return response;
 }

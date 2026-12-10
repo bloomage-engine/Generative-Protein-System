@@ -844,7 +844,11 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   body, headers, forward })`) owns the policy all of them share: the
   `TRANSPORT_SERVICE_URL` base, the caller's `Authorization` forwarded upstream,
   and the upstream's status and body relayed VERBATIM (a proxy that re-shapes an
-  error only hides the service's own diagnosis). Under it,
+  error only hides the service's own diagnosis). The response's `Set-Cookie` is
+  relayed as a LIST (`requestStream` returns `setCookies`; `proxyToService`
+  appends each one): Node hands that header over as an array, so a string-only
+  header copy silently drops the session cookie and every hosted login loops
+  back to `/login` — `apps/web/test/set-cookie-relay.test.mjs` pins it. Under it,
   `apps/web/lib/stream-proxy.ts` issues the request with `node:http`/`node:https`
   — undici (Node's `fetch`) aborts a response body after **300 s of silence**
   (`UND_ERR_BODY_TIMEOUT`), and the watch is silent BY DESIGN until a run
