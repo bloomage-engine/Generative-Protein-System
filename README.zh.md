@@ -74,6 +74,9 @@ npm run start:server   # service 只监听回环，Web 在 :3000
 service 会拒绝启动（`GPS_SANDBOX=off` 仅用于评估）。出站白名单属于部署层
 配置；配好后设置 `GPS_EGRESS_ENFORCED=1`。
 
+模型供应商密钥放在服务器的 **Settings → Model**（dsh 配置）里，不放进 `.env`：
+每个用户的 agent 通过本机模型网关调用，由网关注入公司密钥，同事拿不到它。
+
 个人版流程（`npm run dev` 或桌面客户端）不受影响，也不会加载 multi-user 模块。
 
 ### 客户端

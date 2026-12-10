@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { dshLocalBinding, parseDshBinding } from "../src/binding.js";
+import { dshModelRoute } from "../src/model-config.js";
 
 test("dshLocalBinding maps the service-owned endpoint/apiKey env names", () => {
   const binding = dshLocalBinding({
@@ -178,6 +179,56 @@ test("deepseek-official writes the llm-deepseek section, never a pi-ai route", a
     assert.equal(doc["llm-deepseek"]?.baseURL, "https://api.deepseek.com");
     assert.equal(doc["llm-deepseek"]?.apiKeyEnv, "DEEPSEEK_API_KEY");
     assert.equal(doc.other?.keep, "me");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("dshModelRoute resolves the official default and explicit pi-ai routes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gps-model-route-"));
+  await writeFile(
+    join(dir, "settings.yaml"),
+    `llm-deepseek:
+  baseURL: https://official.example/v1
+llm-pi-ai:
+  providers:
+    custom:
+      baseURL: https://custom.example/v1
+      api: openai-completions
+      apiKeyEnv: CUSTOM_KEY
+`,
+  );
+  await writeFile(
+    join(dir, ".credentials.yaml"),
+    `refs:
+  DEEPSEEK_API_KEY: official-secret
+  CUSTOM_KEY: custom-secret
+`,
+  );
+  try {
+    const env = { DSH_HOME: dir };
+    assert.deepEqual(await dshModelRoute(env, "deepseek-official"), {
+      baseURL: "https://official.example/v1",
+      apiKey: "official-secret",
+    });
+    assert.deepEqual(await dshModelRoute(env, "custom"), {
+      baseURL: "https://custom.example/v1",
+      apiKey: "custom-secret",
+    });
+    assert.equal(await dshModelRoute(env, "unknown"), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("dshModelRoute keeps the official default URL when the section is absent", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gps-model-route-default-"));
+  await writeFile(join(dir, ".credentials.yaml"), "refs:\n  DEEPSEEK_API_KEY: dk\n");
+  try {
+    assert.deepEqual(await dshModelRoute({ DSH_HOME: dir }, "deepseek-official"), {
+      baseURL: "https://api.deepseek.com",
+      apiKey: "dk",
+    });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

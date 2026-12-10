@@ -1,7 +1,7 @@
 import type { RuntimePlugin } from "@gps/transport";
 import { createDshRuntimeFactory } from "./adapter.js";
 import { dshLocalBinding } from "./binding.js";
-import { dshModelAdmin } from "./model-config.js";
+import { dshModelAdmin, dshModelRoute } from "./model-config.js";
 import { ensureScaffold } from "./project-scaffold.js";
 
 export { DshRuntimeAdapter, createDshRuntimeFactory } from "./adapter.js";
@@ -16,7 +16,7 @@ export {
 export type { DshBinding } from "./binding.js";
 export { createDshTurnClient } from "./client.js";
 export type { DshTurnClient, DshClientLaunchOptions } from "./client.js";
-export { dshModelAdmin } from "./model-config.js";
+export { dshModelAdmin, dshModelRoute } from "./model-config.js";
 export { readHarnessDefaultModel, clearHarnessModelCache } from "./harness-model.js";
 export type {
   HarnessDumpInput,
@@ -42,6 +42,7 @@ export const runtimePlugins: RuntimePlugin[] = [
     factory: createDshRuntimeFactory(),
     localBinding: dshLocalBinding,
     models: dshModelAdmin,
+    modelRoute: dshModelRoute,
     // A NEW Project gets its layout NOW, not at the first prompt: the workbench
     // can then `@`-reference `PROJECT.md` in the very first message, instead of
     // facing an empty workspace until the agent's session-start scaffold runs.

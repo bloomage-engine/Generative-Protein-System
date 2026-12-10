@@ -81,6 +81,10 @@ working user namespace (`GPS_SANDBOX=off` is evaluation-only). The outbound
 allowlist is configured at the deployment boundary; set `GPS_EGRESS_ENFORCED=1`
 once it is in place.
 
+The model provider key stays in the server's **Settings → Model** (dsh
+configuration), not in `.env`: each user's agent calls a loopback model gateway
+that injects the company credential, so a colleague never receives it.
+
 The personal flow (`npm run dev` or the desktop app) is unchanged and never
 loads the multi-user module.
 

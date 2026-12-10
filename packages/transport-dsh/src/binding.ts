@@ -91,6 +91,10 @@ export function dshLocalBinding(
   copy("model", "DSH_MODEL");
   copy("endpoint", "GPS_MODEL_ENDPOINT");
   copy("apiKey", "GPS_MODEL_API_KEY");
+  // The hosted model gateway: the service supplies a loopback URL and a
+  // per-environment token; the company credential never enters this env.
+  copy("endpoint", "GPS_MODEL_GATEWAY_URL");
+  copy("apiKey", "GPS_MODEL_GATEWAY_TOKEN");
   copy("transcriptDir", "DSH_TRANSCRIPT_DIR");
   copy("defaultSession", "DSH_DEFAULT_SESSION");
   const maxTokens = env["DSH_MAX_TOKENS"];

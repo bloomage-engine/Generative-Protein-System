@@ -15,10 +15,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { RuntimePlugin } from "@gps/transport";
 import type { Backend, EnterpriseContext, EnterprisePreparation } from "@gps/transport-service";
+import type { RuntimeModelConfig } from "@gps/transport";
 import { createAclDirectory } from "./acl.js";
 import { registerAuthRoutes } from "./auth-routes.js";
 import { openIdentityStore, type IdentityStore, type UserRow } from "./identity.js";
 import { registerMemberRoutes } from "./member-routes.js";
+import { startModelGateway, type ModelGateway, type ModelRoute } from "./model-gateway.js";
 import { hashPassword } from "./password.js";
 import { JwtPrincipalResolver } from "./principal.js";
 import { prepareSandbox } from "./sandbox.js";
@@ -79,12 +81,46 @@ export async function createBackend(
   const cookieSecure = env.GPS_COOKIE_SECURE === "1" || env.NODE_ENV === "production";
   const principal = new JwtPrincipalResolver(identity, secret);
 
+  // The hosted model gateway: a loopback OpenAI-compatible relay. The child is
+  // configured with this URL + a per-environment token; the company credential
+  // never enters its env or its home. Requires the runtime's model-route seam.
+  const runtimeName = env.TRANSPORT_RUNTIME ?? "dsh";
+  const runtimePlugin = _plugins?.find((plugin) => plugin.runtime === runtimeName);
+  let gateway: ModelGateway | null = null;
+  if (runtimePlugin?.models && runtimePlugin.modelRoute) {
+    const admin = runtimePlugin.models(env);
+    let cached: { at: number; config: RuntimeModelConfig } | null = null;
+    const currentConfig = async (): Promise<RuntimeModelConfig> => {
+      if (!cached || Date.now() - cached.at > 10_000) {
+        cached = { at: Date.now(), config: await admin.config() };
+      }
+      return cached.config;
+    };
+    const resolveRoute = async (model: string): Promise<ModelRoute | null> => {
+      const config = await currentConfig();
+      const provider =
+        config.providers.find((entry) => entry.models.some((option) => option.id === model))?.id ??
+        config.active?.provider;
+      if (!provider) return null;
+      return runtimePlugin.modelRoute!(env, provider);
+    };
+    gateway = await startModelGateway({ secret, resolveRoute });
+    env.GPS_MODEL_GATEWAY_URL = gateway.url;
+    console.log(
+      `[enterprise] model gateway on ${gateway.url}; company credentials stay in the service`,
+    );
+  } else {
+    console.warn(
+      "[enterprise] this runtime exposes no model-route surface; per-user homes fall back to the seeded credential.",
+    );
+  }
+
   console.warn(
     `[enterprise] hosted identity, Project ACL and the dsh sandbox are enabled (sandbox ${
       env.GPS_SANDBOX === "off" ? "OFF (evaluation only)" : "ON"
-    }). Per-user harness homes are isolated. The model gateway (company-key isolation) and ` +
-      "model quotas are NOT implemented yet; the deployment-level egress allowlist remains " +
-      "the operator's responsibility (GPS_EGRESS_ENFORCED).",
+    }). Per-user harness homes are isolated. ` +
+      "Model quotas (points/BYO) are NOT implemented yet; the deployment-level egress " +
+      "allowlist remains the operator's responsibility (GPS_EGRESS_ENFORCED).",
   );
 
   return {
@@ -104,6 +140,11 @@ export async function createBackend(
         projectNameOf: async (projectId) =>
           (await records.getProject(projectId))?.name ?? projectId,
       });
+      if (gateway) {
+        app.addHook("onClose", async () => {
+          await gateway?.close();
+        });
+      }
     },
   };
 }

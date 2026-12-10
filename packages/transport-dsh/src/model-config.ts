@@ -572,6 +572,34 @@ function officialProvider(
   };
 }
 
+export async function dshModelRoute(
+  env: Readonly<Record<string, string | undefined>>,
+  provider: string,
+): Promise<{ baseURL: string; apiKey?: string } | null> {
+  const { value: settings } = await readYaml(settingsFile(env));
+  const refs = await readCredentials(env);
+  if (provider === DEEPSEEK_PROVIDER) {
+    // The first-party route is registered by dsh's own adapter: an absent
+    // settings section still has a default URL and the standard credential ref.
+    const section = record(settings[DEEPSEEK_NS])
+      ? (settings[DEEPSEEK_NS] as Record<string, unknown>)
+      : {};
+    const baseURL = text(section["baseURL"]) ?? "https://api.deepseek.com";
+    const ref = text(section["apiKeyEnv"]) ?? DEEPSEEK_KEY;
+    const apiKey = refs.get(ref) ?? text(env[ref]);
+    return { baseURL, ...(apiKey === undefined ? {} : { apiKey }) };
+  }
+  const pi = record(settings[PI_AI_NS]) ? (settings[PI_AI_NS] as Record<string, unknown>) : undefined;
+  const providers = record(pi?.["providers"]) ? (pi!["providers"] as Record<string, unknown>) : undefined;
+  const profile = record(providers?.[provider]) ? (providers![provider] as Record<string, unknown>) : undefined;
+  if (profile === undefined) return null;
+  const baseURL = text(profile["baseURL"]);
+  if (baseURL === undefined) return null;
+  const ref = text(profile["apiKeyEnv"]);
+  const apiKey = ref === undefined ? undefined : (refs.get(ref) ?? text(env[ref]));
+  return { baseURL, ...(apiKey === undefined ? {} : { apiKey }) };
+}
+
 async function buildConfig(
   env: Readonly<Record<string, string | undefined>>,
 ): Promise<RuntimeModelConfig> {

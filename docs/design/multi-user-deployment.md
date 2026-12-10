@@ -3,23 +3,24 @@
 Status: proposed. The decisions this document implements will be frozen as an
 ADR alongside the first implementation phase.
 
-Implementation status (2026-12): **slices 1–6 (hosted identity + Project ACL +
-sharing + account administration + the dsh sandbox + per-user environments) are
-implemented** on `user_system` — the in-repo module
+Implementation status (2026-12): **slices 1–7 (hosted identity + Project ACL +
+sharing + account administration + the dsh sandbox + per-user environments + the
+model gateway) are implemented** on `user_system` — the in-repo module
 `services/transport-service-enterprise`, the `Backend.registerRoutes` /
 `Backend.directory` / `EnterprisePreparation` seams, Argon2id + HS256 login, the
 SQLite identity store, the web login gate, the principal-aware ACL directory,
 owner-managed members, TWO invitation channels, a manager-only Settings → Users
-tab, a top-bar account menu, a bubblewrap sandbox for every dsh child, and
-**per-user environments**: one adapter per `(user, Project, Worktree)`, a
-private `GPS_DATA/users/<userId>/dsh` harness home seeded once from the
-deployment's model config, and a private transcript dir; the sandbox mounts only
-that user's home. The model gateway (company-key isolation) and model quotas are
-NOT implemented yet — the company credential is still copied into each user's
-own home (readable only by that user's sandboxed agent) until the gateway lands.
-The environment cache has no LRU cap yet (per-user children stay warm), the SQLite
-RECORD store is still JSONL, and the deployment-level egress allowlist remains
-the operator's (`GPS_EGRESS_ENFORCED=1`).
+tab, a top-bar account menu, a bubblewrap sandbox for every dsh child,
+per-user environments (one adapter per `(user, Project, Worktree)`, private
+`GPS_DATA/users/<userId>/dsh` + transcript), and a loopback **model gateway**
+that keeps the company provider credential in the service: a child gets the
+gateway URL + a per-environment token, not the key. The gateway forwards the
+OpenAI-compatible request with the real key (resolved through the runtime's
+`modelRoute` seam) and streams the response. **Model points/BYO/company caps
+(`model_prices`, `user_allowances`, `usage_ledger`) are NOT implemented yet** —
+the gateway does not quota; the environment cache has no LRU cap; the SQLite
+RECORD store is still JSONL; the deployment-level egress allowlist remains the
+operator's (`GPS_EGRESS_ENFORCED=1`).
 
 This is the implementation-level contract for running one Generative Protein
 System deployment for a team: local accounts, per-user Projects, explicit
@@ -827,11 +828,12 @@ only the user's default-model choice and, when BYO is enabled, their own key
 (in the harness home or the child's environment). Files are `0600`, owned by
 the service user.
 
-> Implementation note (2026-12): the model gateway is NOT built yet. As a
-> bridge, a fresh user home is SEEDED once from the deployment's DSH_HOME
-> (`settings.yaml` + `.credentials.yaml`), so the company credential is readable
-> by that user's own sandboxed agent (it was readable from the shared home
-> before). The gateway entry above is the target that removes this copy.
+> Implementation note (2026-12): the model gateway IS built. With a runtime that
+> exposes the `modelRoute` seam (dsh does), a fresh user home receives only
+> `settings.yaml`; `.credentials.yaml` is neither copied nor kept (an earlier
+> copy is removed), and the child's route points at the loopback gateway with a
+> per-environment token. A runtime without that seam falls back to the
+> pre-gateway copy of both files.
 
 ### 10.3 Quotas
 
@@ -866,6 +868,14 @@ Project-shared; the poller is unchanged. `hpc_*` tools authenticate with the
 environment token and the route's ACL does the rest.
 
 ### 10.6 Model quota management — points, BYO keys, company cap
+
+> Implementation note (2026-12): **channel 1's forwarding half is built** —
+> `services/transport-service-enterprise/src/model-gateway.ts` authenticates the
+> per-environment token, resolves the provider's upstream through the runtime's
+> `modelRoute` seam, injects the company key and streams the response. The
+> points ledger, model prices, daily grants, company cap and BYO switch are NOT
+> built yet: the gateway forwards without quota checks and no UI shows points.
+> The points paragraphs below are the target for the next slice.
 
 Three channels, one ledger:
 

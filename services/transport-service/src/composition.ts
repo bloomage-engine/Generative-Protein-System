@@ -276,13 +276,17 @@ export async function createBackend(
   plugins?: readonly RuntimePlugin[],
 ): Promise<Backend> {
   const specifier = env.GPS_ENTERPRISE_MODULE;
+  // Resolve the runtime plugins ONCE, before either path: the enterprise module
+  // needs them (its model gateway asks the runtime for its model route), and the
+  // base backend must be built from the same list.
+  const resolved = plugins && plugins.length > 0 ? plugins : await resolveRuntimePlugins(env);
   if (specifier) {
     // Import the module BEFORE building the base: `prepare` supplies the
     // binding transform (the sandbox launcher) that the base provider must apply.
     // The module must not import this package at runtime (ESM cycle).
     const mod = (await import(specifier)) as EnterpriseModule;
     const preparation = mod.prepare?.(env) ?? {};
-    const base = await localBackend(env, plugins, preparation);
+    const base = await localBackend(env, resolved, preparation);
     const context: EnterpriseContext = {
       base,
       createDirectory: () => {
@@ -295,9 +299,9 @@ export async function createBackend(
         });
       },
     };
-    return mod.createBackend(env, plugins, context);
+    return mod.createBackend(env, resolved, context);
   }
-  return localBackend(env, plugins);
+  return localBackend(env, resolved);
 }
 
 /**

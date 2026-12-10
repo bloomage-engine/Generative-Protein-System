@@ -51,6 +51,15 @@ export interface RuntimePlugin {
    */
   models?(env: Readonly<Record<string, string | undefined>>): RuntimeModelAdmin;
   /**
+   * Resolve a provider's UPSTREAM (base URL + credential value) for the hosted
+   * model gateway. The runtime owns this shape; absent = no gateway support.
+   * The credential is returned to the SERVICE, never to a child.
+   */
+  modelRoute?(
+    env: Readonly<Record<string, string | undefined>>,
+    provider: string,
+  ): Promise<{ baseURL: string; apiKey?: string } | null>;
+  /**
    * Prepare a NEW Project's Workspace with the runtime's own layout — dsh lays
    * down the research directories and the `PROJECT.md` brief (docs/adr/0012).
    *

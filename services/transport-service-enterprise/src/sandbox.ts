@@ -18,12 +18,13 @@
  */
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { chmod, copyFile, mkdir } from "node:fs/promises";
+import { chmod, copyFile, mkdir, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Principal, RuntimeBinding } from "@gps/transport";
 import type { EnterprisePreparation } from "@gps/transport-service";
+import { signModelToken } from "./model-gateway.js";
 
 /** The repo/packaged launcher, resolved from this module (src or dist). */
 export function sandboxLauncherPath(): string {
@@ -84,21 +85,54 @@ function perUserEnvironment(
     env.GPS_DATA ??
     join(env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "gps");
   const globalHome = env.DSH_HOME ?? join(homedir(), ".dsh");
-  return async (principal: Principal) => {
+  return async (principal: Principal, projectId: string, worktreeId: string) => {
     const userId = principal.tenant.replace(/[^A-Za-z0-9._-]/g, "_");
     const userRoot = join(dataRoot, "users", userId);
     const home = join(userRoot, "dsh");
     const transcript = join(userRoot, "transcript");
     await mkdir(home, { recursive: true });
     await mkdir(transcript, { recursive: true });
-    await seedHarnessConfig(globalHome, home);
-    return { ...env, DSH_HOME: home, DSH_TRANSCRIPT_DIR: transcript };
+    const gatewayUrl = env.GPS_MODEL_GATEWAY_URL;
+    await seedHarnessConfig(globalHome, home, Boolean(gatewayUrl));
+    const launchEnv: NodeJS.ProcessEnv = {
+      ...env,
+      DSH_HOME: home,
+      DSH_TRANSCRIPT_DIR: transcript,
+    };
+    if (gatewayUrl) {
+      if (!env.GPS_AUTH_SECRET) {
+        throw new Error("GPS_AUTH_SECRET is required to mint model-gateway tokens");
+      }
+      // The child sees a per-environment token, never the company credential.
+      launchEnv.GPS_MODEL_GATEWAY_URL = gatewayUrl;
+      launchEnv.GPS_MODEL_GATEWAY_TOKEN = signModelToken(
+        { sub: principal.id, pid: projectId, wid: worktreeId },
+        env.GPS_AUTH_SECRET,
+      );
+    }
+    return launchEnv;
   };
 }
 
-/** Copy the deployment's harness model config into a fresh user home (once). */
-async function seedHarnessConfig(globalHome: string, home: string): Promise<void> {
-  for (const name of ["settings.yaml", ".credentials.yaml"]) {
+/**
+ * Copy the deployment's harness model config into a fresh user home (once).
+ *
+ * With the model gateway available the credential file is NOT copied (and any
+ * earlier copy is removed): the child reaches the provider through the gateway
+ * with a per-environment token. Without a gateway (a runtime with no model-route
+ * surface) this falls back to copying both files, which is the pre-gateway
+ * behavior.
+ */
+async function seedHarnessConfig(
+  globalHome: string,
+  home: string,
+  viaGateway: boolean,
+): Promise<void> {
+  const files = viaGateway ? ["settings.yaml"] : ["settings.yaml", ".credentials.yaml"];
+  if (viaGateway) {
+    await unlink(join(home, ".credentials.yaml")).catch(() => {});
+  }
+  for (const name of files) {
     const source = join(globalHome, name);
     const target = join(home, name);
     if (!existsSync(source) || existsSync(target)) continue;
