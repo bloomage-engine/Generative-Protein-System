@@ -61,6 +61,20 @@ export interface RunActivity {
   isBusy(tenant: string, projectId: Id, worktreeId: Id): boolean;
 }
 
+/**
+ * One audit row for a lifecycle action the SERVICE CORE owns (Project/Session
+ * create, rename, archive, delete). The enterprise module supplies the writer
+ * (`Backend.audit`); a single-user deployment has none and nothing is recorded.
+ */
+export interface AuditEvent {
+  actorId: string | null;
+  /** A dotted action name, e.g. `project.deleted`. */
+  action: string;
+  /** The id acted on (the Project id). */
+  target: string | null;
+  detail?: string | null;
+}
+
 export interface Backend {
   principal: PrincipalResolver;
   environments: EnvironmentProvider;
@@ -73,6 +87,11 @@ export interface Backend {
    * absent = nothing is ever busy, so the LRU may evict anything idle.
    */
   runActivity?: RunActivity;
+  /**
+   * The deployment's audit writer (hosted mode). Absent in single-user, where
+   * there is no one to audit for. A write failure never fails the action.
+   */
+  audit?: (event: AuditEvent) => Promise<void> | void;
   /** Upload/quota caps for the workspace file service. */
   workspaceLimits?: WorkspaceLimits;
   /**

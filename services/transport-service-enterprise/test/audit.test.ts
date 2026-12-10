@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
+import { createBackend, createServer } from "@gps/transport-service";
 import { registerAuditRoutes } from "../src/audit-routes.js";
 import { registerAuthRoutes } from "../src/auth-routes.js";
 import { openIdentityStore, type IdentityStore } from "../src/identity.js";
@@ -163,4 +167,82 @@ test("only a manager may read the audit log", async () => {
   });
   assert.equal(denied.statusCode, 403);
   await app.close();
+});
+
+test("a Project created through the service core is audited end to end", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "gps-audit-lifecycle-"));
+  const env = {
+    ...process.env,
+    GPS_ENTERPRISE_MODULE: "@gps/transport-service-enterprise",
+    GPS_AUTH_SECRET: "test-secret-0123456789",
+    GPS_DATA: dir,
+    GPS_IDENTITY_DB: join(dir, "gps.db"),
+    RECORD_STORE: "memory",
+    GPS_SANDBOX: "off",
+    GPS_BOOTSTRAP_ADMIN_EMAIL: "admin@example.com",
+    GPS_BOOTSTRAP_ADMIN_PASSWORD: "admin-password",
+    GPS_BOOTSTRAP_ADMIN_NAME: "Admin",
+    PROJECT_ROOT: "",
+  };
+  try {
+    const app = await createServer(await createBackend(env));
+    try {
+      const login = await app.inject({
+        method: "POST",
+        url: "/api/auth/login",
+        payload: { email: "admin@example.com", password: "admin-password" },
+      });
+      assert.equal(login.statusCode, 200, login.body);
+      const match = /gps_token=([^;]+)/.exec(String(login.headers["set-cookie"]));
+      assert.ok(match);
+      const headers = { authorization: `Bearer ${match[1]}` };
+
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/projects",
+        headers,
+        payload: { name: "Lifecycle audit" },
+      });
+      assert.equal(created.statusCode, 201, created.body);
+      const projectId = created.json().project.id as string;
+
+      const deleted = await app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/delete`,
+        headers,
+      });
+      assert.equal(deleted.statusCode, 200, deleted.body);
+
+      const audit = await app.inject({
+        method: "GET",
+        url: "/api/admin/audit?action=project.created",
+        headers,
+      });
+      assert.equal(audit.statusCode, 200, audit.body);
+      const entries = audit.json().entries as Array<{
+        action: string;
+        actorEmail: string | null;
+        target: string | null;
+        detail: string | null;
+      }>;
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0]?.actorEmail, "admin@example.com");
+      assert.equal(entries[0]?.target, projectId);
+      assert.equal(entries[0]?.detail, "name=Lifecycle audit");
+
+      const removed = await app.inject({
+        method: "GET",
+        url: "/api/admin/audit?action=project.deleted",
+        headers,
+      });
+      assert.deepEqual(
+        (removed.json().entries as Array<{ target: string }>).map((entry) => entry.target),
+        [projectId],
+      );
+    } finally {
+      await app.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

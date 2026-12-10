@@ -17,6 +17,7 @@ import type { RuntimePlugin } from "@gps/transport";
 import type { Backend, EnterpriseContext, EnterprisePreparation } from "@gps/transport-service";
 import type { RuntimeModelConfig } from "@gps/transport";
 import { createAclDirectory } from "./acl.js";
+import { auditAction } from "./audit.js";
 import { registerAuditRoutes } from "./audit-routes.js";
 import { registerAuthRoutes } from "./auth-routes.js";
 import { openIdentityStore, type IdentityStore, type UserRow } from "./identity.js";
@@ -166,6 +167,11 @@ export async function createBackend(
     ...base,
     directory,
     principal,
+    // The SERVICE CORE owns the Project/Session lifecycle routes (the record is
+    // its seam), so it calls this hook; the audit row lands in the same table
+    // the enterprise routes write.
+    audit: (event) =>
+      auditAction(identity, { id: event.actorId }, event.action, event.target, event.detail),
     registerRoutes: async (app) => {
       await registerAuthRoutes(app, {
         identity,

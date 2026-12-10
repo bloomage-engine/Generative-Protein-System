@@ -598,9 +598,12 @@ links are not offered.
 > a failed audit write cannot fail the action it records.
 > `GET /api/admin/audit` (manager-only) reads newest-first with `action`/
 > `actorId` filters and a capped `limit`; Settings → Users renders the latest
-> 100. Project lifecycle writes (create/rename/archive/delete) are NOT audited
-> yet — those routes live in the service core and need an audit hook on
-> `Backend`.
+> 100. Project/Session lifecycle is audited too: those routes live in the
+> service CORE, so it calls `Backend.audit` (`project.created`/`renamed`/
+> `archived`/`unarchived`/`deleted`, `session.created`/`renamed`/`archived`/
+> `unarchived`/`deleted`) and the enterprise module supplies the writer as
+> `auditAction`. Worktree lifecycle (`worktree.created`/`renamed`/`deleted`) is
+> NOT audited yet.
 
 ## 7 Concurrent editing
 

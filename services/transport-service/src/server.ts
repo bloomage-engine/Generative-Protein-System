@@ -212,6 +212,32 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     seq: number;
   }
   const activeStructures = new Map<string, ActiveStructureView>();
+
+  /**
+   * Record a Project/Session lifecycle action for the deployment's audit log.
+   * These routes live HERE (the record is service-owned), so the enterprise
+   * module supplies the writer through `Backend.audit`. Best-effort by design:
+   * a failed audit write must never fail the action it records, and a
+   * single-user deployment has no writer at all.
+   */
+  const auditLifecycle = async (
+    request: FastifyRequest,
+    action: string,
+    target: string | null,
+    detail?: string,
+  ): Promise<void> => {
+    if (!backend.audit) return;
+    try {
+      await backend.audit({
+        actorId: request.principal?.id ?? null,
+        action,
+        target,
+        detail: detail ?? null,
+      });
+    } catch (err) {
+      console.error(`[transport-service] audit write failed (${action})`, err);
+    }
+  };
   let activeStructureSeq = 0;
   const structureKey = (projectId: string, worktreeId: string): string =>
     `${projectId}\u0000${worktreeId}`;
@@ -369,6 +395,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     }
     const project = await scopedDirectory(request).createProject(body.name.trim());
     await prepareProjectWorkspace(project);
+    await auditLifecycle(request, "project.created", project.id, `name=${project.name}`);
     return reply.code(201).send({ project });
   });
 
@@ -391,7 +418,9 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
       return reply.code(403).send({ error: DEFAULT_PROJECT_IMMUTABLE });
     }
     try {
-      return { project: await scopedDirectory(request).renameProject(id, body.name.trim()) };
+      const project = await scopedDirectory(request).renameProject(id, body.name.trim());
+      await auditLifecycle(request, "project.renamed", id, `name=${project.name}`);
+      return { project };
     } catch {
       return reply.code(404).send({ error: `project not found: ${id}` });
     }
@@ -403,7 +432,9 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
       return reply.code(403).send({ error: DEFAULT_PROJECT_IMMUTABLE });
     }
     try {
-      return { project: await scopedDirectory(request).archiveProject(id) };
+      const project = await scopedDirectory(request).archiveProject(id);
+      await auditLifecycle(request, "project.archived", id);
+      return { project };
     } catch {
       return reply.code(404).send({ error: `project not found: ${id}` });
     }
@@ -415,7 +446,9 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
       return reply.code(403).send({ error: DEFAULT_PROJECT_IMMUTABLE });
     }
     try {
-      return { project: await scopedDirectory(request).unarchiveProject(id) };
+      const project = await scopedDirectory(request).unarchiveProject(id);
+      await auditLifecycle(request, "project.unarchived", id);
+      return { project };
     } catch {
       return reply.code(404).send({ error: `project not found: ${id}` });
     }
@@ -460,6 +493,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     } catch (err) {
       console.error(`[transport-service] releasing project "${id}" failed`, err);
     }
+    await auditLifecycle(request, "project.deleted", id);
     return { ok: true };
   });
 
@@ -483,6 +517,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
         ...(typeof body.title === "string" && body.title ? { title: body.title } : {}),
         ...(worktreeId ? { worktreeId } : {}),
       });
+      await auditLifecycle(request, "session.created", id, `session=${session.id}`);
       return reply.code(201).send({ session });
     } catch (err) {
       if (
@@ -516,7 +551,9 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     if (!(await sessionInProject(id, sessionId))) {
       return reply.code(404).send({ error: `session not found: ${sessionId}` });
     }
-    return { session: await scopedDirectory(request).renameSession(sessionId, body.title.trim()) };
+    const session = await scopedDirectory(request).renameSession(sessionId, body.title.trim());
+    await auditLifecycle(request, "session.renamed", id, `session=${sessionId}`);
+    return { session };
   });
 
   app.post("/api/projects/:id/sessions/:sessionId/archive", async (request, reply) => {
@@ -524,7 +561,9 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     if (!(await sessionInProject(id, sessionId))) {
       return reply.code(404).send({ error: `session not found: ${sessionId}` });
     }
-    return { session: await scopedDirectory(request).archiveSession(sessionId) };
+    const session = await scopedDirectory(request).archiveSession(sessionId);
+    await auditLifecycle(request, "session.archived", id, `session=${sessionId}`);
+    return { session };
   });
 
   app.post("/api/projects/:id/sessions/:sessionId/unarchive", async (request, reply) => {
@@ -532,7 +571,9 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     if (!(await sessionInProject(id, sessionId))) {
       return reply.code(404).send({ error: `session not found: ${sessionId}` });
     }
-    return { session: await scopedDirectory(request).unarchiveSession(sessionId) };
+    const session = await scopedDirectory(request).unarchiveSession(sessionId);
+    await auditLifecycle(request, "session.unarchived", id, `session=${sessionId}`);
+    return { session };
   });
 
   app.post("/api/projects/:id/sessions/:sessionId/delete", async (request, reply) => {
@@ -541,6 +582,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
       return reply.code(404).send({ error: `session not found: ${sessionId}` });
     }
     await scopedDirectory(request).deleteSession(sessionId);
+    await auditLifecycle(request, "session.deleted", id, `session=${sessionId}`);
     return { ok: true };
   });
 
