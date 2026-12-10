@@ -5,7 +5,7 @@
  * single-user product statically depends on it. Exports are explicit (the
  * repository's no-`export *` rule).
  */
-export { createBackend } from "./backend.js";
+export { createBackend, prepare } from "./backend.js";
 export { createAclDirectory } from "./acl.js";
 export type { AclDirectoryOptions } from "./acl.js";
 export { registerAuthRoutes } from "./auth-routes.js";

@@ -15,6 +15,8 @@ import {
 export interface DshBinding {
   /** Harness profile (default "sdk"). */
   profile?: string;
+  /** The dsh entry point the SDK launches with `node` (sandbox shim, `@deepseek-ai/dsh/lib/bin.js` default). */
+  dshBin?: string;
   /** Harness home directory (default: the harness default, ~/.dsh). */
   home?: string;
   /** The agent's working directory (default: process.cwd()). */
@@ -47,6 +49,7 @@ export function parseDshBinding(binding: RuntimeBinding): DshBinding {
   const maxTokens = binding.config["maxTokens"];
   return {
     profile: bindingOptionalString(binding, "profile"),
+    dshBin: bindingOptionalString(binding, "dshBin"),
     home: bindingOptionalString(binding, "home"),
     workspace: bindingOptionalString(binding, "workspace"),
     provider: bindingOptionalString(binding, "provider"),
@@ -81,6 +84,7 @@ export function dshLocalBinding(
     if (value) config[key] = value;
   };
   copy("profile", "DSH_PROFILE");
+  copy("dshBin", "GPS_DSH_BIN");
   copy("home", "DSH_HOME");
   copy("workspace", "DSH_WORKSPACE");
   copy("provider", "DSH_PROVIDER");

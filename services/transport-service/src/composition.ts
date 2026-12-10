@@ -33,6 +33,7 @@ import {
   type RuntimeCapabilities,
   type RuntimeModelAdmin,
   type RuntimePlugin,
+  type RuntimeBinding,
   type Workspace,
   type WorkspaceLimits,
 } from "@gps/transport";
@@ -108,8 +109,19 @@ export interface Backend {
   mcpProbe?: import("./mcp/probe.js").McpProber;
 }
 
-/** The out-of-tree contract a multi-user backend module implements (in-repo or out of tree). */
+/** What a multi-user backend module can prepare BEFORE the base backend exists. */
+export interface EnterprisePreparation {
+  /**
+   * Rewrite each runtime binding before its adapter is created. The sandbox uses
+   * it to point `dshBin` at the bwrap launcher for the base provider's children.
+   */
+  transformBinding?: (binding: RuntimeBinding) => RuntimeBinding;
+}
+
+/** The contract a multi-user backend module implements (in-repo or out of tree). */
 export interface EnterpriseModule {
+  /** Synchronous preparation (a sandbox probe + a binding transform). */
+  prepare?(env: NodeJS.ProcessEnv): EnterprisePreparation;
   createBackend(
     env: NodeJS.ProcessEnv,
     plugins?: readonly RuntimePlugin[],
@@ -253,11 +265,12 @@ export async function createBackend(
 ): Promise<Backend> {
   const specifier = env.GPS_ENTERPRISE_MODULE;
   if (specifier) {
-    // Build the base BEFORE importing the module: the module receives it in the
-    // context and must never import this package at runtime (that is the ESM
-    // cycle that would deadlock the service's own top-level await).
-    const base = await localBackend(env, plugins);
+    // Import the module BEFORE building the base: `prepare` supplies the
+    // binding transform (the sandbox launcher) that the base provider must apply.
+    // The module must not import this package at runtime (ESM cycle).
     const mod = (await import(specifier)) as EnterpriseModule;
+    const preparation = mod.prepare?.(env) ?? {};
+    const base = await localBackend(env, plugins, preparation);
     const context: EnterpriseContext = {
       base,
       createDirectory: () => {
@@ -283,13 +296,15 @@ export async function createBackend(
 export async function createLocalBackend(
   env: NodeJS.ProcessEnv = process.env,
   preloaded?: readonly RuntimePlugin[],
+  preparation?: EnterprisePreparation,
 ): Promise<Backend> {
-  return localBackend(env, preloaded);
+  return localBackend(env, preloaded, preparation);
 }
 
 async function localBackend(
   env: NodeJS.ProcessEnv,
   preloaded?: readonly RuntimePlugin[],
+  preparation?: EnterprisePreparation,
 ): Promise<Backend> {
   const plugins = preloaded && preloaded.length > 0 ? [...preloaded] : await resolveRuntimePlugins(env);
 
@@ -337,7 +352,11 @@ async function localBackend(
       // per environment build — environments are cached, not per request.
       const settings = await loadSettings(settingsPath);
       const binding = plugin.localBinding(applySettingsToEnv(env, settings));
-      const adapter = plugin.factory.create(binding);
+      // The enterprise sandbox rewrites `dshBin` here (before the adapter exists).
+      const launchBinding = preparation?.transformBinding
+        ? preparation.transformBinding(binding)
+        : binding;
+      const adapter = plugin.factory.create(launchBinding);
       // The record owns Project identity; the adapter gets a read-only copy so a
       // dsh child can render it into the Project Brief (docs/adr/0012). A
       // Project with no row (an arbitrary session key's first use) simply has
@@ -361,7 +380,7 @@ async function localBackend(
       // `awaitInit`), so a request arriving during init waits rather than fails.
       void adapter
         .init({
-          binding,
+          binding: launchBinding,
           recordStore,
           workspace,
           // The generic adapter env is the ORIGINAL launch env: a runtime's

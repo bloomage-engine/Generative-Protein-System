@@ -8,12 +8,14 @@ test("dshLocalBinding maps the service-owned endpoint/apiKey env names", () => {
     DSH_MODEL: "qwen3.8:latest",
     GPS_MODEL_ENDPOINT: "http://10.0.0.1:11434/v1",
     GPS_MODEL_API_KEY: "secret",
+    GPS_DSH_BIN: "/opt/gps/dsh-sandbox.mjs",
   });
   const parsed = parseDshBinding(binding);
   assert.equal(parsed.provider, "ollama-local");
   assert.equal(parsed.model, "qwen3.8:latest");
   assert.equal(parsed.endpoint, "http://10.0.0.1:11434/v1");
   assert.equal(parsed.apiKey, "secret");
+  assert.equal(parsed.dshBin, "/opt/gps/dsh-sandbox.mjs");
 });
 
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";

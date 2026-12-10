@@ -35,7 +35,7 @@ import { createServer } from "./server.js";
 import { applySettingsToEnv, loadSettings, resolveSettingsPath } from "./settings.js";
 
 export { createBackend, createLocalBackend, loadRuntimePlugins, localWorkspace, resolveRuntimePlugins, toRecordStoreLike } from "./composition.js";
-export type { Backend, CorsConfig, EnterpriseContext, EnterpriseModule } from "./composition.js";
+export type { Backend, CorsConfig, EnterpriseContext, EnterpriseModule, EnterprisePreparation } from "./composition.js";
 export {
   createRecordDirectory,
   ProjectAccessError,

@@ -19,6 +19,7 @@ test("two hosted users cannot see each other's Projects", async () => {
     GPS_DATA: dir,
     GPS_IDENTITY_DB: join(dir, "gps.db"),
     RECORD_STORE: "memory",
+    GPS_SANDBOX: "off",
     GPS_BOOTSTRAP_ADMIN_EMAIL: "admin@example.com",
     GPS_BOOTSTRAP_ADMIN_PASSWORD: "admin-password",
     GPS_BOOTSTRAP_ADMIN_NAME: "Admin",

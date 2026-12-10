@@ -46,6 +46,8 @@ export interface DshTurnClient {
 export interface DshClientLaunchOptions {
   /** Named profile serving the SDK protocol (default `sdk`). */
   profile?: string;
+  /** Explicit dsh entry for the SDK to run with `node` (a sandbox shim). */
+  dshBin?: string;
   /** Ordered per-launch profile patches; each entry is passed to the child as
    * `--patch <abs path>` (`@deepseek-ai/dsh-sdk-client` `resolveDshLaunch`). */
   patches?: string[];
@@ -70,6 +72,7 @@ class SdkDshTurnClient implements DshTurnClient {
   constructor(options: DshClientLaunchOptions) {
     this.harness = new DeepSeekHarness({
       profile: options.profile,
+      ...(options.dshBin === undefined ? {} : { dshBin: options.dshBin }),
       patches: options.patches,
       dshHome: options.dshHome,
       cwd: options.cwd,

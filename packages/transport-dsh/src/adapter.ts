@@ -498,6 +498,7 @@ export class DshRuntimeAdapter implements RuntimeAdapter {
 
     this.client = this.createClient({
       profile,
+      ...(binding.dshBin === undefined ? {} : { dshBin: binding.dshBin }),
       dshHome: this.dshHome,
       cwd,
       provider,

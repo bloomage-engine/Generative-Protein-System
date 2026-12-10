@@ -3,19 +3,20 @@
 Status: proposed. The decisions this document implements will be frozen as an
 ADR alongside the first implementation phase.
 
-Implementation status (2026-12): **slices 1–4 (hosted identity + Project ACL +
-sharing + account administration) are implemented** on `user_system` — the
-in-repo module `services/transport-service-enterprise`, the
-`Backend.registerRoutes` / `Backend.directory` seams, Argon2id + HS256 login,
-the SQLite identity store, the web login gate, the principal-aware ACL
-directory (membership roles, private Sessions, 404 for non-members), owner-managed
-members (add an existing account by email, viewer/editor roles, remove), TWO
-invitation channels (a revocable open join link and an email-bound invite with
-an in-app inbox), a manager-only Settings → Users tab (create/disable/role/reset)
-and a top-bar account menu (password change/logout). SMTP delivery is not wired —
-the owner copies the link. The SQLite RECORD store, per-user environments, the
-sandbox/egress policy and model quotas are NOT implemented yet; the module warns
-on boot that an agent still runs with the deployment's filesystem view.
+Implementation status (2026-12): **slices 1–5 (hosted identity + Project ACL +
+sharing + account administration + the dsh sandbox) are implemented** on
+`user_system` — the in-repo module `services/transport-service-enterprise`, the
+`Backend.registerRoutes` / `Backend.directory` / `EnterprisePreparation` seams,
+Argon2id + HS256 login, the SQLite identity store, the web login gate, the
+principal-aware ACL directory (membership roles, private Sessions, 404 for
+non-members), owner-managed members, TWO invitation channels, a manager-only
+Settings → Users tab, a top-bar account menu, and **a bubblewrap sandbox for
+every dsh child** (`DshBinding.dshBin` → the launcher, a startup probe that
+fails closed, a binding transform). The launcher keeps the network namespace
+shared; the deployment-level egress allowlist is NOT implemented in code (the
+operator configures it and attests with `GPS_EGRESS_ENFORCED=1`). Per-user
+harness homes (the child still uses the deployment's DSH_HOME), the SQLite
+RECORD store and model quotas are also NOT implemented yet.
 
 This is the implementation-level contract for running one Generative Protein
 System deployment for a team: local accounts, per-user Projects, explicit

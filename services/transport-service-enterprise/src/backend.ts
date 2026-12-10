@@ -14,17 +14,23 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { RuntimePlugin } from "@gps/transport";
-import type { Backend, EnterpriseContext } from "@gps/transport-service";
+import type { Backend, EnterpriseContext, EnterprisePreparation } from "@gps/transport-service";
 import { createAclDirectory } from "./acl.js";
 import { registerAuthRoutes } from "./auth-routes.js";
 import { openIdentityStore, type IdentityStore, type UserRow } from "./identity.js";
 import { registerMemberRoutes } from "./member-routes.js";
 import { hashPassword } from "./password.js";
 import { JwtPrincipalResolver } from "./principal.js";
+import { prepareSandbox } from "./sandbox.js";
 
 const MIN_SECRET_LENGTH = 16;
 const MIN_PASSWORD_LENGTH = 8;
 const DEFAULT_TTL_SECONDS = 12 * 60 * 60;
+
+/** Called by the service BEFORE it builds the base backend (sandbox probe + transform). */
+export function prepare(env: NodeJS.ProcessEnv = process.env): EnterprisePreparation {
+  return prepareSandbox(env);
+}
 
 export async function createBackend(
   env: NodeJS.ProcessEnv = process.env,
@@ -74,10 +80,10 @@ export async function createBackend(
   const principal = new JwtPrincipalResolver(identity, secret);
 
   console.warn(
-    "[enterprise] hosted identity and Project ACL are enabled. Per-user harness homes, " +
-      "the filesystem/network sandbox and model quotas are NOT implemented yet, so an " +
-      "agent still runs with the deployment's filesystem view — do not expose this " +
-      "deployment to untrusted users until the sandbox slice lands.",
+    `[enterprise] hosted identity and Project ACL are enabled; the dsh sandbox is ${
+      env.GPS_SANDBOX === "off" ? "OFF (evaluation only)" : "ON"
+    }. Per-user harness homes and model quotas are NOT implemented yet; the deployment-level ` +
+      "egress allowlist remains the operator's responsibility (GPS_EGRESS_ENFORCED).",
   );
 
   return {
