@@ -573,6 +573,19 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
         .code(409)
         .send({ error: "a run is already in flight for this session" });
     }
+    // Per-user concurrency: a user may have a few conversations running at
+    // once, not an unbounded fleet of harness children (docs/design/
+    // multi-user-deployment.md §10.3).
+    const maxRuns = positiveInt(process.env.GPS_MAX_RUNS_PER_USER) ?? 2;
+    let userRuns = 0;
+    for (const key of activeRuns) {
+      if (key.startsWith(`${principal.tenant}:`)) userRuns += 1;
+    }
+    if (userRuns >= maxRuns) {
+      return reply
+        .code(429)
+        .send({ error: `too many concurrent runs for this user (max ${maxRuns})` });
+    }
     activeRuns.add(runKey);
 
     reply.hijack();
@@ -1122,6 +1135,13 @@ function maxJsonBodyBytes(env: Record<string, string | undefined>): number {
   const raw = env.TRANSPORT_MAX_BODY_BYTES;
   if (raw && /^\d+$/.test(raw) && Number(raw) > 0) return Number(raw);
   return DEFAULT_MAX_BODY_BYTES;
+}
+
+/** A positive integer env value, or undefined. */
+function positiveInt(raw: string | undefined): number | undefined {
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const value = Number(raw);
+  return value > 0 ? value : undefined;
 }
 
 /** The `AttachmentRef` an upload yields (a workspace reference). */

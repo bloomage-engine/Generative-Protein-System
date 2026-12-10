@@ -16,10 +16,11 @@ company provider credential in the service, **model points** (daily grant,
 company cap, usage ledger, gateway admission/charge, admin usage/allowance UI),
 and **BYO keys**: a user stores their own key for an approved, configured
 provider in their own harness home; the environment builder then skips the
-gateway for that provider, so calls use the user's key and charge no points. A
-price-editing UI is NOT built (prices default to 1/1 point per 1k tokens and are
-editable through `/api/admin/model-prices`); the per-user environment LRU, the
-SQLite RECORD store and the deployment-level egress allowlist remain follow-ups.
+gateway for that provider, so calls use the user's key and charge no points. The
+Settings → Users tab also edits model prices, and the transport route caps
+concurrent runs per user (`GPS_MAX_RUNS_PER_USER`, default 2, 429). Storage
+quotas, the per-user environment LRU, the SQLite RECORD store and the
+deployment-level egress allowlist remain follow-ups.
 
 This is the implementation-level contract for running one Generative Protein
 System deployment for a team: local accounts, per-user Projects, explicit
@@ -836,6 +837,12 @@ the service user.
 
 ### 10.3 Quotas
 
+> Implementation note (2026-12): the per-user concurrent-run cap IS enforced in
+> the transport route (`GPS_MAX_RUNS_PER_USER`, default 2; another session gets
+> 429). Upload size / per-user workspace / per-Project storage quotas and the LRU
+> environment cap are NOT implemented yet (the existing upload cap is
+> deployment-global).
+
 Through the existing `QuotaPolicy` seam plus transport counters:
 
 | Limit | Default | Answer |
@@ -876,10 +883,10 @@ environment token and the route's ACL does the rest.
 > their own harness home through the runtime model admin (`user_byo_providers`
 > records the switch); when the ACTIVE provider is BYO, the environment builder
 > skips the gateway, so the call uses the user's key and charges no points.
-> The admin Settings → Users tab shows today's used/remaining and edits the daily
-> grant; `/api/admin/model-prices` edits prices (no UI yet). The gateway charges
-> after the response, so a call that crosses zero still completes (a bounded
-> overshoot); later calls are 429.
+> The admin Settings → Users tab shows today's used/remaining, edits the daily
+> grant, and edits model prices; the per-user concurrent-run cap is enforced by
+> the transport route. The gateway charges after the response, so a call that
+> crosses zero still completes (a bounded overshoot); later calls are 429.
 
 Three channels, one ledger:
 

@@ -51,8 +51,7 @@ function post(base: string, path: string, body: unknown): Promise<Response> {
 
 const PROBE = { commands: [], state: { status: "idle", messages: {} } };
 
-test("a second run for the same session is refused with 409", async () => {
-  const entered = deferred();
+test("a second run for the same session is refused with 409", async () => {  const entered = deferred();
   const release = deferred();
   const adapter: RuntimeAdapter = {
     runtime: "fake",
@@ -84,6 +83,38 @@ test("a second run for the same session is refused with 409", async () => {
     assert.equal(third.status, 200);
     await third.text();
   });
+});
+
+test("a per-user concurrency cap refuses another session with 429", async () => {
+  const entered = deferred();
+  const release = deferred();
+  const adapter: RuntimeAdapter = {
+    runtime: "fake",
+    init: async () => {},
+    run: async function* (): AsyncIterable<StateDelta> {
+      entered.resolve();
+      await release.promise;
+    },
+    abort: () => {},
+  };
+  const previous = process.env.GPS_MAX_RUNS_PER_USER;
+  process.env.GPS_MAX_RUNS_PER_USER = "1";
+  try {
+    await withServer(adapter, async (base) => {
+      const first = post(base, "/api/transport", { ...PROBE, threadId: "s1" });
+      await entered.promise;
+      const second = await post(base, "/api/transport", { ...PROBE, threadId: "s2" });
+      assert.equal(second.status, 429);
+      assert.match(((await second.json()) as { error: string }).error, /too many concurrent/);
+      release.resolve();
+      const firstResponse = await first;
+      assert.equal(firstResponse.status, 200);
+      await firstResponse.text();
+    });
+  } finally {
+    if (previous === undefined) delete process.env.GPS_MAX_RUNS_PER_USER;
+    else process.env.GPS_MAX_RUNS_PER_USER = previous;
+  }
 });
 
 test("POST /api/transport/abort reaches the adapter", async () => {
