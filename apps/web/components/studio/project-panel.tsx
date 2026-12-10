@@ -14,16 +14,20 @@ import {
   Users,
 } from "lucide-react";
 import {
+  acceptInvite,
   archiveProject,
   archiveSession,
   archiveWorktree,
   createProject,
   createSession,
   DEFAULT_HPC_API,
+  DEFAULT_INVITES_API,
   DEFAULT_WORKTREE_ID,
+  declineInvite,
   deleteProject,
   deleteSession,
   deleteWorktree,
+  fetchInvites,
   fetchProjectsOverview,
   fetchProjectSessions,
   fetchWorktrees,
@@ -35,6 +39,7 @@ import {
   unarchiveProject,
   unarchiveSession,
   unarchiveWorktree,
+  type PendingInvite,
   type Project,
   type Session,
   type Worktree,
@@ -119,6 +124,8 @@ export function ProjectPanel() {
   const [creatingWorktreeFor, setCreatingWorktreeFor] = React.useState<string | null>(null);
   // The Project whose members dialog is open (`null` = closed).
   const [membersFor, setMembersFor] = React.useState<{ id: string; name: string } | null>(null);
+  // The signed-in account's pending email invitations (bound to its address).
+  const [invites, setInvites] = React.useState<PendingInvite[] | null>(null);
   /**
    * Each expanded Project's Worktrees, cached so re-expanding does not refetch.
    * The store holds only the ACTIVE Project's list (`worktrees`); the pane can
@@ -211,6 +218,50 @@ export function ProjectPanel() {
       setBusy(false);
     }
   }, []);
+
+  const loadInvites = React.useCallback(async () => {
+    try {
+      setInvites(await fetchInvites(DEFAULT_INVITES_API));
+    } catch {
+      // A failed inbox read is not the pane's error: the project list still
+      // works, and the next reload retries.
+      setInvites([]);
+    }
+  }, []);
+
+  const acceptInviteRow = async (invite: PendingInvite) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const { projectId } = await acceptInvite(DEFAULT_INVITES_API, invite.id);
+      setInvites((rows) => (rows ?? []).filter((row) => row.id !== invite.id));
+      await loadProjects();
+      const store = useStudioStore.getState();
+      store.setScope({ projectId, worktreeId: DEFAULT_WORKTREE_ID, sessionId: null });
+      store.setLeftView("project");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const declineInviteRow = async (invite: PendingInvite) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await declineInvite(DEFAULT_INVITES_API, invite.id);
+      setInvites((rows) => (rows ?? []).filter((row) => row.id !== invite.id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  React.useEffect(() => {
+    void loadInvites();
+  }, [loadInvites]);
 
   /** List a Project's Worktrees into the pane's per-Project cache (docs/adr/0025). */
   const loadWorktrees = React.useCallback(async (projectId: string) => {
@@ -812,6 +863,43 @@ export function ProjectPanel() {
             </button>
           </div>
         )}
+
+        {!archiveView && invites !== null && invites.length > 0 ? (
+          <div className="border-border/70 mb-2 rounded-md border bg-muted/40 px-2 py-1.5">
+            <p className="text-muted-foreground text-[10px] font-medium tracking-wider uppercase">
+              项目邀请
+            </p>
+            <ul className="mt-1 flex flex-col gap-1">
+              {invites.map((invite) => (
+                <li key={invite.id} className="flex items-center gap-1.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs">{invite.projectName}</p>
+                    <p className="text-muted-foreground truncate text-[10px]">
+                      {invite.invitedBy} · {invite.role === "editor" ? "可编辑" : "只读"}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    className="h-6 px-2 text-[10px]"
+                    disabled={busy}
+                    onClick={() => void acceptInviteRow(invite)}
+                  >
+                    加入
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 px-2 text-[10px]"
+                    disabled={busy}
+                    onClick={() => void declineInviteRow(invite)}
+                  >
+                    拒绝
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
 
         {archiveView ? (
           <ArchiveList

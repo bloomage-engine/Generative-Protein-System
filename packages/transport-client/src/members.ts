@@ -29,6 +29,17 @@ export interface ShareLink {
   revokedAt: string | null;
 }
 
+/** A pending email invitation for the signed-in account. */
+export interface PendingInvite {
+  id: string;
+  projectId: string;
+  projectName: string;
+  role: MemberRole;
+  invitedBy: string;
+  createdAt: string;
+  expiresAt: string | null;
+}
+
 export const DEFAULT_INVITES_API = "/api/invites";
 
 function projectBase(api: string, projectId: string): string {
@@ -120,5 +131,42 @@ export async function acceptShareLink(
   return request<{ projectId: string; role: MemberRole }>(`${api}/accept-link`, {
     method: "POST",
     body: JSON.stringify({ token }),
+  });
+}
+
+/** Create an email invitation; the returned token builds a `/join?token=` link. */
+export async function createInvite(
+  api: string,
+  projectId: string,
+  email: string,
+  role: "viewer" | "editor",
+): Promise<{ id: string; token: string; email: string; role: MemberRole }> {
+  return request<{ id: string; token: string; email: string; role: MemberRole }>(
+    `${projectBase(api, projectId)}/invites`,
+    { method: "POST", body: JSON.stringify({ email, role }) },
+  );
+}
+
+/** The signed-in account's pending invitations (bound to its email). */
+export async function fetchInvites(
+  api: string = DEFAULT_INVITES_API,
+): Promise<PendingInvite[]> {
+  const body = await request<{ invites: PendingInvite[] }>(api);
+  return body.invites;
+}
+
+export async function acceptInvite(
+  api: string,
+  inviteId: string,
+): Promise<{ projectId: string; role: MemberRole }> {
+  return request<{ projectId: string; role: MemberRole }>(
+    `${api}/${encodeURIComponent(inviteId)}/accept`,
+    { method: "POST" },
+  );
+}
+
+export async function declineInvite(api: string, inviteId: string): Promise<void> {
+  await request<{ ok: true }>(`${api}/${encodeURIComponent(inviteId)}/decline`, {
+    method: "POST",
   });
 }

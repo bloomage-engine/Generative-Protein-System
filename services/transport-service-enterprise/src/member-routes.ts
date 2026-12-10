@@ -17,6 +17,8 @@ import { normalizeEmail } from "./identity.js";
 
 export interface MemberRoutesOptions {
   identity: IdentityStore;
+  /** The Project's display name (the record store); absent = the id. */
+  projectNameOf?: (projectId: string) => Promise<string>;
 }
 
 const ASSIGNABLE_ROLES: ReadonlySet<ProjectRole> = new Set<ProjectRole>(["viewer", "editor"]);
@@ -26,6 +28,7 @@ export function registerMemberRoutes(
   options: MemberRoutesOptions,
 ): void {
   const { identity } = options;
+  const projectNameOf = options.projectNameOf ?? ((projectId: string) => Promise.resolve(projectId));
 
   const projectIdOf = (request: FastifyRequest): string =>
     (request.params as { id?: string }).id ?? "";
@@ -165,6 +168,74 @@ export function registerMemberRoutes(
     return { ok: true };
   });
 
+  app.post("/api/projects/:id/invites", async (request, reply) => {
+    const projectId = projectIdOf(request);
+    const role = await requireRole(request, reply, projectId, "owner");
+    if (role === null) return;
+    const body = bodyOf(request);
+    const email = typeof body.email === "string" ? normalizeEmail(body.email) : "";
+    const targetRole = parseAssignableRole(body.role);
+    if (!email || !targetRole) {
+      return reply
+        .code(400)
+        .send({ error: 'email and role ("viewer" or "editor") are required' });
+    }
+    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const invite = await identity.createInvite({
+      projectId,
+      email,
+      role: targetRole,
+      createdBy: request.principal!.id,
+      expiresAt,
+    });
+    return reply.code(201).send({ id: invite.id, token: invite.token, email, role: targetRole });
+  });
+
+  app.get("/api/invites", async (request, reply) => {
+    const principal = request.principal;
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    const user = await identity.getUserById(principal.id);
+    if (!user) return reply.code(401).send({ error: "unauthorized" });
+    const rows = await identity.listPendingInvites(user.email);
+    const invites = await Promise.all(
+      rows.map(async (invite) => {
+        const inviter = await identity.getUserById(invite.createdBy);
+        return {
+          id: invite.id,
+          projectId: invite.projectId,
+          projectName: await projectNameOf(invite.projectId),
+          role: invite.role,
+          invitedBy: inviter?.displayName ?? invite.createdBy,
+          createdAt: invite.createdAt,
+          expiresAt: invite.expiresAt,
+        };
+      }),
+    );
+    return { invites };
+  });
+
+  app.post("/api/invites/:id/accept", async (request, reply) => {
+    const principal = request.principal;
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    const id = (request.params as { id?: string }).id ?? "";
+    const accepted = await identity.acceptInvite(id, principal.id);
+    if (!accepted) {
+      return reply.code(404).send({ error: "the invitation is invalid or already resolved" });
+    }
+    return accepted;
+  });
+
+  app.post("/api/invites/:id/decline", async (request, reply) => {
+    const principal = request.principal;
+    if (!principal) return reply.code(401).send({ error: "unauthorized" });
+    const id = (request.params as { id?: string }).id ?? "";
+    const declined = await identity.declineInvite(id, principal.id);
+    if (!declined) {
+      return reply.code(404).send({ error: "the invitation is invalid or already resolved" });
+    }
+    return { ok: true };
+  });
+
   app.post("/api/invites/accept-link", async (request, reply) => {
     const principal = request.principal;
     if (!principal) return reply.code(401).send({ error: "unauthorized" });
@@ -172,7 +243,11 @@ export function registerMemberRoutes(
     if (typeof token !== "string" || token === "") {
       return reply.code(400).send({ error: "token is required" });
     }
-    const redeemed = await identity.redeemShareLink(token, principal.id);
+    // One redemption route for both link kinds: an open share link joins any
+    // signed-in account; an email invite only joins the matching address.
+    const redeemed =
+      (await identity.redeemShareLink(token, principal.id)) ??
+      (await identity.redeemInviteToken(token, principal.id));
     if (!redeemed) {
       return reply.code(404).send({ error: "the link is invalid, expired, or revoked" });
     }

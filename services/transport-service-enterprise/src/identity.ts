@@ -42,6 +42,17 @@ export interface ShareLinkRow {
   revokedAt: string | null;
 }
 
+/** An email-bound invitation (only the matching account can accept it). */
+export interface InviteRow {
+  id: string;
+  projectId: string;
+  email: string;
+  role: ProjectRole;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string | null;
+}
+
 export interface UserRow {
   id: string;
   email: string;
@@ -109,6 +120,21 @@ export interface IdentityStore {
   revokeShareLink(projectId: string, id: string): Promise<void>;
   /** Resolve a link for an authenticated user and join them (idempotent). */
   redeemShareLink(token: string, userId: string): Promise<{ projectId: string; role: ProjectRole } | null>;
+  // -- Email invitations (bound to one address) ------------------------------
+  createInvite(input: {
+    projectId: string;
+    email: string;
+    role: ProjectRole;
+    createdBy: string;
+    expiresAt?: string;
+  }): Promise<{ id: string; token: string }>;
+  /** Open (pending, unexpired) invites for one email address. */
+  listPendingInvites(email: string): Promise<InviteRow[]>;
+  /** Accept by id; the caller's email must match the invite. */
+  acceptInvite(id: string, userId: string): Promise<{ projectId: string; role: ProjectRole } | null>;
+  declineInvite(id: string, userId: string): Promise<boolean>;
+  /** Redeem an email invite's link token (same email check). */
+  redeemInviteToken(token: string, userId: string): Promise<{ projectId: string; role: ProjectRole } | null>;
   close(): void;
 }
 
@@ -168,6 +194,21 @@ export function openIdentityStore(
       expires_at TEXT,
       revoked_at TEXT
     );
+    CREATE TABLE IF NOT EXISTS invites (
+      id          TEXT PRIMARY KEY,
+      project_id  TEXT NOT NULL,
+      email       TEXT NOT NULL,
+      role        TEXT NOT NULL CHECK (role IN ('viewer','editor')),
+      token_hash  TEXT NOT NULL UNIQUE,
+      created_by  TEXT NOT NULL,
+      created_at  TEXT NOT NULL,
+      expires_at  TEXT,
+      accepted_by TEXT,
+      accepted_at TEXT,
+      declined_at TEXT,
+      revoked_at  TEXT
+    );
+    CREATE INDEX IF NOT EXISTS invites_email ON invites(email);
   `);
 
   const now = options.now ?? (() => new Date().toISOString());
@@ -177,6 +218,72 @@ export function openIdentityStore(
   const getUserById = async (id: string): Promise<UserRow | null> => {
     const row = db.prepare("SELECT * FROM users WHERE id = ?").get(id);
     return row ? toUser(row) : null;
+  };
+
+  /** An invite that can still be accepted: not revoked/declined/accepted/expired. */
+  const isOpenInvite = (row: Record<string, unknown>): boolean => {
+    if (row["revoked_at"] != null || row["accepted_at"] != null || row["declined_at"] != null) {
+      return false;
+    }
+    const expiresAt = row["expires_at"];
+    return !(typeof expiresAt === "string" && expiresAt <= now());
+  };
+
+  const memberRoleOf = (projectId: string, userId: string): ProjectRole | null => {
+    const row = db
+      .prepare("SELECT role FROM project_members WHERE project_id = ? AND user_id = ?")
+      .get(projectId, userId);
+    return row ? toRole(row["role"]) : null;
+  };
+
+  const addMemberRow = (
+    projectId: string,
+    userId: string,
+    role: ProjectRole,
+    addedBy: string | null,
+  ): void => {
+    db.prepare(
+      `INSERT INTO project_members (project_id, user_id, role, added_by, added_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(project_id, user_id) DO UPDATE SET role = excluded.role`,
+    ).run(projectId, userId, role, addedBy, now());
+  };
+
+  /** Accept one invite row for a user whose verified email matches it. */
+  const acceptInviteRow = async (
+    row: Record<string, unknown>,
+    userId: string,
+  ): Promise<{ projectId: string; role: ProjectRole } | null> => {
+    const user = await getUserById(userId);
+    if (!user || normalizeEmail(user.email) !== String(row["email"])) return null;
+    const projectId = String(row["project_id"]);
+    const role = toRole(row["role"]);
+    const existing = memberRoleOf(projectId, userId);
+    if (existing === null) addMemberRow(projectId, userId, role, String(row["created_by"]));
+    db.prepare("UPDATE invites SET accepted_by = ?, accepted_at = ? WHERE id = ?").run(
+      userId,
+      now(),
+      String(row["id"]),
+    );
+    return { projectId, role: existing ?? role };
+  };
+
+  /**
+   * Accept or re-open an invite: the same account that already accepted it gets
+   * the same membership again (idempotent redemption); anyone else gets null.
+   */
+  const resolveInviteFor = async (
+    row: Record<string, unknown>,
+    userId: string,
+  ): Promise<{ projectId: string; role: ProjectRole } | null> => {
+    if (row["accepted_at"] != null) {
+      if (String(row["accepted_by"]) !== userId) return null;
+      const projectId = String(row["project_id"]);
+      const role = memberRoleOf(projectId, userId);
+      return role === null ? null : { projectId, role };
+    }
+    if (!isOpenInvite(row)) return null;
+    return acceptInviteRow(row, userId);
   };
 
   const requireUser = async (id: string): Promise<UserRow> => {
@@ -253,18 +360,11 @@ export function openIdentityStore(
     },
 
     async addMember(projectId, userId, role, addedBy) {
-      db.prepare(
-        `INSERT INTO project_members (project_id, user_id, role, added_by, added_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(project_id, user_id) DO UPDATE SET role = excluded.role`,
-      ).run(projectId, userId, role, addedBy ?? null, now());
+      addMemberRow(projectId, userId, role, addedBy ?? null);
     },
 
     async getMemberRole(projectId, userId) {
-      const row = db
-        .prepare("SELECT role FROM project_members WHERE project_id = ? AND user_id = ?")
-        .get(projectId, userId);
-      return row ? toRole(row["role"]) : null;
+      return memberRoleOf(projectId, userId);
     },
 
     async listMembers(projectId) {
@@ -371,6 +471,55 @@ export function openIdentityStore(
       return { projectId, role };
     },
 
+    async createInvite(input) {
+      const id = `invite-${randomBytes(10).toString("hex")}`;
+      const token = randomBytes(32).toString("base64url");
+      db.prepare(
+        `INSERT INTO invites
+           (id, project_id, email, role, token_hash, created_by, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        input.projectId,
+        normalizeEmail(input.email),
+        input.role === "editor" ? "editor" : "viewer",
+        sha256(token),
+        input.createdBy,
+        now(),
+        input.expiresAt ?? null,
+      );
+      return { id, token };
+    },
+
+    async listPendingInvites(email) {
+      return db
+        .prepare("SELECT * FROM invites WHERE email = ? ORDER BY created_at DESC, id DESC")
+        .all(normalizeEmail(email))
+        .filter(isOpenInvite)
+        .map(toInvite);
+    },
+
+    async acceptInvite(id, userId) {
+      const row = db.prepare("SELECT * FROM invites WHERE id = ?").get(id);
+      if (!row) return null;
+      return resolveInviteFor(row, userId);
+    },
+
+    async declineInvite(id, userId) {
+      const row = db.prepare("SELECT * FROM invites WHERE id = ?").get(id);
+      if (!row || !isOpenInvite(row)) return false;
+      const user = await getUserById(userId);
+      if (!user || normalizeEmail(user.email) !== String(row["email"])) return false;
+      db.prepare("UPDATE invites SET declined_at = ? WHERE id = ?").run(now(), id);
+      return true;
+    },
+
+    async redeemInviteToken(token, userId) {
+      const row = db.prepare("SELECT * FROM invites WHERE token_hash = ?").get(sha256(token));
+      if (!row) return null;
+      return resolveInviteFor(row, userId);
+    },
+
     close() {
       db.close();
     },
@@ -415,6 +564,20 @@ function toShareLink(row: Record<string, unknown>): ShareLinkRow {
     createdAt: String(row["created_at"]),
     expiresAt: optional(row["expires_at"]),
     revokedAt: optional(row["revoked_at"]),
+  };
+}
+
+function toInvite(row: Record<string, unknown>): InviteRow {
+  const optional = (value: unknown): string | null =>
+    value === null || value === undefined ? null : String(value);
+  return {
+    id: String(row["id"]),
+    projectId: String(row["project_id"]),
+    email: String(row["email"]),
+    role: toRole(row["role"]),
+    createdBy: String(row["created_by"]),
+    createdAt: String(row["created_at"]),
+    expiresAt: optional(row["expires_at"]),
   };
 }
 

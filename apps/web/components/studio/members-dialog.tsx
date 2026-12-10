@@ -3,9 +3,11 @@
 import * as React from "react";
 import {
   addMember,
+  createInvite,
   createShareLink,
   fetchMembers,
   fetchShareLinks,
+  RecordRequestError,
   removeMember,
   revokeShareLink,
   setMemberRole,
@@ -62,6 +64,7 @@ export function MembersDialog({
   const [linkRole, setLinkRole] = React.useState<"viewer" | "editor">("viewer");
   const [createdLink, setCreatedLink] = React.useState<string | null>(null);
   const [copied, setCopied] = React.useState(false);
+  const [notice, setNotice] = React.useState<string | null>(null);
 
   const load = React.useCallback(async () => {
     if (!projectId) return;
@@ -86,6 +89,7 @@ export function MembersDialog({
     if (!open) return;
     setCreatedLink(null);
     setCopied(false);
+    setNotice(null);
     setEmail("");
     void load();
   }, [open, load]);
@@ -109,8 +113,24 @@ export function MembersDialog({
     const trimmed = email.trim();
     if (!trimmed) return;
     await run(async () => {
-      await addMember(PROJECTS_API, projectId, trimmed, newRole);
-      setEmail("");
+      setNotice(null);
+      try {
+        await addMember(PROJECTS_API, projectId, trimmed, newRole);
+        setEmail("");
+      } catch (err) {
+        // No account yet: mint an email-bound invitation instead of failing.
+        if (err instanceof RecordRequestError && err.status === 404) {
+          const invite = await createInvite(PROJECTS_API, projectId, trimmed, newRole);
+          setCreatedLink(shareUrl(invite.token));
+          setCopied(false);
+          setNotice(
+            "该邮箱还没有账号，已生成邀请链接。对方用这个邮箱登录/注册后即可加入；也可以把链接直接发给他。",
+          );
+          setEmail("");
+          return;
+        }
+        throw err;
+      }
     });
   };
 
@@ -221,7 +241,7 @@ export function MembersDialog({
             {owner ? (
               <>
                 <form onSubmit={(event) => void submitAdd(event)} className="space-y-2">
-                  <p className="text-sm font-medium">添加已有账号</p>
+                  <p className="text-sm font-medium">添加 / 邀请同事</p>
                   <div className="flex items-center gap-2">
                     <Input
                       type="email"
@@ -243,8 +263,9 @@ export function MembersDialog({
                     </Button>
                   </div>
                   <p className="text-muted-foreground text-xs">
-                    对方还没有账号？生成一个分享链接发给他，登录后即可加入。
+                    已有账号会直接加入；还没有账号时会生成邀请链接，对方用该邮箱登录后接受邀请即可。
                   </p>
+                  {notice ? <p className="text-primary text-xs">{notice}</p> : null}
                 </form>
 
                 <div className="space-y-2">

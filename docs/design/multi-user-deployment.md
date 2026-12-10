@@ -4,16 +4,18 @@ Status: proposed. The decisions this document implements will be frozen as an
 ADR alongside the first implementation phase.
 
 Implementation status (2026-12): **slices 1–3 (hosted identity + Project ACL +
-member management/share links) are implemented** on `user_system` — the in-repo
-module `services/transport-service-enterprise`, the `Backend.registerRoutes` /
+sharing) are implemented** on `user_system` — the in-repo module
+`services/transport-service-enterprise`, the `Backend.registerRoutes` /
 `Backend.directory` seams, Argon2id + HS256 login, the SQLite identity store,
 the web login gate, the principal-aware ACL directory (membership roles,
 private Sessions, 404 for non-members), owner-managed members (add an existing
-account by email, viewer/editor roles, remove) and revocable join links
-(`/join?token=…`, redeemed after login). Email invitations to people without an
-account, the SQLite RECORD store, per-user environments, the sandbox/egress
-policy and model quotas are NOT implemented yet; the module warns on boot that
-an agent still runs with the deployment's filesystem view.
+account by email, viewer/editor roles, remove), and TWO invitation channels: a
+revocable open join link (`/join?token=…`, any signed-in account) and an
+email-bound invite (only the matching address can accept; pending invites appear
+in the Projects pane's inbox). SMTP delivery is not wired — the owner copies the
+link. The SQLite RECORD store, per-user environments, the sandbox/egress policy
+and model quotas are NOT implemented yet; the module warns on boot that an agent
+still runs with the deployment's filesystem view.
 
 This is the implementation-level contract for running one Generative Protein
 System deployment for a team: local accounts, per-user Projects, explicit
@@ -502,15 +504,19 @@ must not wait for the next request:
 
 ### 6.1 Invite by email
 
-**Current release:** the owner adds an EXISTING account directly
-(`POST /api/projects/:id/members { email, role }`); an unknown email answers 404
-and the owner shares a join link instead. The email-invitation inbox described
-below is the next sharing slice; SMTP is still optional.
+**Current release:** the owner enters an email and a role. An EXISTING account
+is added directly (`POST /api/projects/:id/members`). An unknown email creates
+an email-bound invite (`POST /api/projects/:id/invites`) whose one-time link the
+owner copies (`/join?token=…`); the invite is also listed in the invitee's
+Projects-pane inbox after they sign in with that address, and only that address
+can accept it (`GET /api/invites`, `POST /api/invites/:id/{accept,decline}`).
+Accepting is idempotent for the same account. SMTP delivery is not wired — the
+link is copied, and the inbox is the in-app channel.
 
-`POST /api/projects/:id/invites { email, role }` (owner) creates an `invites`
-row and returns a one-time link `https://<host>/?join=<token>` plus the
-plaintext token **once**. If SMTP is configured it is emailed; otherwise the
-owner copies the link — the same artifact either way.
+The email-invitation rows (`invites`) store a **hash** of a high-entropy token,
+the target email, role, creator, expiry (7 days), and accept/decline timestamps.
+A link whose invite is already accepted by the SAME account resolves to the same
+membership; any other account gets 404.
 
 The invitee (already authenticated, or after logging in/accepting the account
 invitation) sees pending invites in the workbench and accepts or declines:

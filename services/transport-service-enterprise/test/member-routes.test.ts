@@ -166,8 +166,7 @@ test("role changes and removal, with the owner protected", async () => {
   await app.close();
 });
 
-test("a share link joins an authenticated account and is revocable", async () => {
-  const { app, projectId } = await build();
+test("a share link joins an authenticated account and is revocable", async () => {  const { app, projectId } = await build();
   const owner = await token(app, "owner@example.com", "owner-password");
 
   const created = await app.inject({
@@ -212,5 +211,94 @@ test("a share link joins an authenticated account and is revocable", async () =>
   });
   assert.equal(again.statusCode, 404);
 
+  await app.close();
+});
+
+test("an email invite is visible only to its address and can be accepted or declined", async () => {
+  const { app, projectId } = await build();
+  const owner = await token(app, "owner@example.com", "owner-password");
+
+  const created = await app.inject({
+    method: "POST",
+    url: `/api/projects/${projectId}/invites`,
+    headers: auth(owner),
+    payload: { email: "carol@example.com", role: "editor" },
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  const inviteId = created.json().id as string;
+
+  const bob = await token(app, "bob@example.com", "bob-password");
+  const bobInbox = await app.inject({
+    method: "GET",
+    url: "/api/invites",
+    headers: auth(bob),
+  });
+  assert.deepEqual(bobInbox.json().invites, []);
+  const bobAccept = await app.inject({
+    method: "POST",
+    url: `/api/invites/${inviteId}/accept`,
+    headers: auth(bob),
+  });
+  assert.equal(bobAccept.statusCode, 404);
+
+  const carol = await token(app, "carol@example.com", "carol-password");
+  const carolInbox = await app.inject({
+    method: "GET",
+    url: "/api/invites",
+    headers: auth(carol),
+  });
+  assert.equal(carolInbox.json().invites.length, 1);
+  assert.equal(carolInbox.json().invites[0].projectId, projectId);
+  assert.equal(carolInbox.json().invites[0].role, "editor");
+
+  const accepted = await app.inject({
+    method: "POST",
+    url: `/api/invites/${inviteId}/accept`,
+    headers: auth(carol),
+  });
+  assert.equal(accepted.statusCode, 200);
+  assert.equal(accepted.json().projectId, projectId);
+
+  // Re-opening the accepted invite is idempotent for the same account only.
+  const acceptedAgain = await app.inject({
+    method: "POST",
+    url: `/api/invites/${inviteId}/accept`,
+    headers: auth(carol),
+  });
+  assert.equal(acceptedAgain.statusCode, 200);
+  assert.equal(acceptedAgain.json().projectId, projectId);
+  const bobRetry = await app.inject({
+    method: "POST",
+    url: `/api/invites/${inviteId}/accept`,
+    headers: auth(bob),
+  });
+  assert.equal(bobRetry.statusCode, 404);
+
+  const members = await app.inject({
+    method: "GET",
+    url: `/api/projects/${projectId}/members`,
+    headers: auth(owner),
+  });
+  assert.equal(members.json().members.length, 2);
+
+  // A second invite can be declined and leaves the inbox.
+  const second = await app.inject({
+    method: "POST",
+    url: `/api/projects/${projectId}/invites`,
+    headers: auth(owner),
+    payload: { email: "carol@example.com", role: "viewer" },
+  });
+  const declined = await app.inject({
+    method: "POST",
+    url: `/api/invites/${second.json().id}/decline`,
+    headers: auth(carol),
+  });
+  assert.equal(declined.statusCode, 200);
+  const after = await app.inject({
+    method: "GET",
+    url: "/api/invites",
+    headers: auth(carol),
+  });
+  assert.deepEqual(after.json().invites, []);
   await app.close();
 });

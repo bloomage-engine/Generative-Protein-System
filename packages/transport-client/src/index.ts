@@ -89,15 +89,20 @@ export {
 } from "./projects.js";
 export {
   DEFAULT_INVITES_API,
+  acceptInvite,
   acceptShareLink,
   addMember,
+  createInvite,
   createShareLink,
+  declineInvite,
+  fetchInvites,
   fetchMembers,
   fetchShareLinks,
   removeMember,
   revokeShareLink,
   setMemberRole,
   type MemberRole,
+  type PendingInvite,
   type ProjectMember,
   type ShareLink,
 } from "./members.js";

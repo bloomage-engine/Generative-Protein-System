@@ -92,7 +92,11 @@ export async function createBackend(
         cookieSecure,
         log: (message) => console.log(message),
       });
-      registerMemberRoutes(app, { identity });
+      registerMemberRoutes(app, {
+        identity,
+        projectNameOf: async (projectId) =>
+          (await records.getProject(projectId))?.name ?? projectId,
+      });
     },
   };
 }
