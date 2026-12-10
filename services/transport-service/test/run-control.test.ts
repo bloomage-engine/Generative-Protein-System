@@ -256,6 +256,9 @@ test("the run registry aborts a live run for a revoked tenant and frees the slot
     // A foreign tenant's revocation must not touch this run.
     assert.equal(app.runRegistry.revoke({ tenant: "someone-else" }), 0);
     assert.equal(app.runRegistry.activeRuns.size, 1);
+    // The environment cache's LRU asks this before dropping an idle child.
+    assert.equal(app.runRegistry.isBusy("local", "project-default", "main"), true);
+    assert.equal(app.runRegistry.isBusy("local", "project-default", "exp-a"), false);
 
     // The run's own tenant, in the record's Project id.
     assert.equal(app.runRegistry.revoke({ projectId: "project-default" }), 1);
@@ -266,6 +269,7 @@ test("the run registry aborts a live run for a revoked tenant and frees the slot
     assert.match(await finished.text(), /\[DONE\]/);
     // The stream ended, so the cap slot is released and a later run is admitted.
     assert.equal(app.runRegistry.activeRuns.size, 0);
+    assert.equal(app.runRegistry.isBusy("local", "project-default", "main"), false);
 
     const again = post(base, "/api/transport", { ...PROBE, threadId: "s-revoke" });
     await entered[1]!.promise;

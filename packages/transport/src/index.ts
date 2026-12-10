@@ -142,4 +142,5 @@ export { isCommandText } from "./commands.js";
 // -- 3. Pure single-user defaults --------------------------------------------
 export { LocalPrincipalResolver } from "./principal.js";
 export { LocalEnvironmentProvider } from "./environment.js";
+export type { EnvironmentEviction, LocalEnvironmentOptions } from "./environment.js";
 export { NoopQuotaPolicy, NullWorkspace } from "./workspace.js";

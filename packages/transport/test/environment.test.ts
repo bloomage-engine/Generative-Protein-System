@@ -115,3 +115,90 @@ test("release during an in-flight acquire prevents re-caching", async () => {
   assert.equal(calls, 2);
   assert.notEqual(await first, rebuilt);
 });
+
+/** Disposal of an evicted environment is fire-and-forget; let it run. */
+const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+test("the cache is bounded per principal, evicting the least recently used idle environment", async () => {
+  const disposed: string[] = [];
+  let built = 0;
+  const provider = new LocalEnvironmentProvider({
+    environmentFor: async (_principal, projectId, worktreeId) => {
+      built += 1;
+      const base = adapter();
+      return {
+        adapter: {
+          ...base,
+          dispose: async () => {
+            disposed.push(`${projectId}/${worktreeId}`);
+          },
+        },
+        workspace: new NullWorkspace(),
+      };
+    },
+    eviction: { maxPerPrincipal: 2 },
+  });
+
+  const first = await provider.acquire(principal, "p1", "main");
+  await provider.acquire(principal, "p2", "main");
+  // A cache hit refreshes the entry: p1 is now newer than p2.
+  assert.equal(await provider.acquire(principal, "p1", "main"), first);
+  await provider.acquire(principal, "p3", "main");
+  await settle();
+  assert.deepEqual(disposed, ["p2/main"], "the least recently used idle entry goes");
+  assert.equal(built, 3);
+
+  // An evicted environment is rebuilt, never served stale.
+  const rebuilt = await provider.acquire(principal, "p2", "main");
+  assert.notEqual(rebuilt, first);
+  await settle();
+  assert.deepEqual(disposed, ["p2/main", "p1/main"]);
+});
+
+test("a busy environment is never evicted, even above the cap", async () => {
+  const disposed: string[] = [];
+  const provider = new LocalEnvironmentProvider({
+    environmentFor: async (_principal, projectId) => ({
+      adapter: {
+        ...adapter(),
+        dispose: async () => {
+          disposed.push(projectId);
+        },
+      },
+      workspace: new NullWorkspace(),
+    }),
+    eviction: {
+      maxPerPrincipal: 1,
+      isBusy: (_principal, projectId) => projectId === "p1",
+    },
+  });
+  const busy = await provider.acquire(principal, "p1", "main");
+  await provider.acquire(principal, "p2", "main");
+  await settle();
+  assert.deepEqual(disposed, [], "the running turn is not cut to honour the cap");
+  // p1 is still cached; the cap is exceeded rather than dropping a live answer.
+  assert.equal(await provider.acquire(principal, "p1", "main"), busy);
+});
+
+test("the cap is per principal: one user's eviction never touches another's", async () => {
+  const disposed: string[] = [];
+  const provider = new LocalEnvironmentProvider({
+    environmentFor: async (_principal, projectId) => ({
+      adapter: {
+        ...adapter(),
+        dispose: async () => {
+          disposed.push(projectId);
+        },
+      },
+      workspace: new NullWorkspace(),
+    }),
+    eviction: { maxPerPrincipal: 1 },
+  });
+  const other: Principal = { ...principal, id: "u2", tenant: "t2", local: false };
+  const theirs = await provider.acquire(other, "q1", "main");
+  await provider.acquire(principal, "p1", "main");
+  await provider.acquire(principal, "p2", "main");
+  await settle();
+  assert.deepEqual(disposed, ["p1"]);
+  assert.equal(await provider.acquire(other, "q1", "main"), theirs);
+});

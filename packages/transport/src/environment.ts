@@ -70,6 +70,29 @@ export interface LocalEnvironmentOptions {
     projectId: Id,
     worktreeId: Id,
   ): Promise<{ adapter: RuntimeAdapter; workspace: Workspace }>;
+  /** Bound the cache (a per-user LRU); unbounded when absent. */
+  eviction?: EnvironmentEviction;
+}
+
+/**
+ * Bounded environment cache — the per-user LRU (docs/design/
+ * multi-user-deployment.md §10.3).
+ *
+ * A cached environment is a LIVE runtime child (for dsh, a harness process)
+ * plus its workspace handle, so an unbounded cache turns "this person opened
+ * twelve Projects over the week" into twelve idle children. Eviction is LRU
+ * across ONE principal's environments (another user's are never touched) and
+ * skips any environment with a live run: stopping a child mid-turn would cut
+ * an answer the user is watching.
+ */
+export interface EnvironmentEviction {
+  /** Max cached environments per principal. Absent or 0 = unbounded. */
+  maxPerPrincipal?: number;
+  /**
+   * Whether the environment currently has a live run. The service supplies
+   * this from its run registry; absent means nothing is ever busy.
+   */
+  isBusy?: (principal: Principal, projectId: Id, worktreeId: Id) => boolean;
 }
 
 /**
@@ -92,7 +115,14 @@ export class LocalEnvironmentProvider implements EnvironmentProvider {
   async acquire(principal: Principal, projectId: Id, worktreeId: Id): Promise<Environment> {
     const key = LocalEnvironmentProvider.key(principal, projectId, worktreeId);
     const cached = this.environments.get(key);
-    if (cached) return cached;
+    if (cached) {
+      // Re-insert so the Map's insertion order is a recency order: the cache
+      // hit is now the newest entry the LRU will evict last.
+      this.environments.delete(key);
+      this.environments.set(key, cached);
+      this.evictIdle(principal, key);
+      return cached;
+    }
 
     let pending = this.inflight.get(key);
     if (!pending) {
@@ -101,12 +131,53 @@ export class LocalEnvironmentProvider implements EnvironmentProvider {
         .then((built) => {
           const environment: Environment = { ...built, projectId, worktreeId };
           this.environments.set(key, environment);
+          this.evictIdle(principal, key);
           return environment;
         })
         .finally(() => this.inflight.delete(key));
       this.inflight.set(key, pending);
     }
     return pending;
+  }
+
+  /**
+   * Drop this principal's least-recently-used IDLE environments until the cache
+   * is within the cap. Runs synchronously so the cap holds by the time the
+   * caller starts its turn; the evicted child's shutdown is not awaited (an idle
+   * environment has nothing to drain, and a slow shutdown must not delay a
+   * request). A busy environment is skipped, and when every candidate is busy
+   * the cap is exceeded rather than cutting a live answer.
+   */
+  private evictIdle(principal: Principal, keepKey: string): void {
+    const max = this.local.eviction?.maxPerPrincipal;
+    if (!max || max <= 0) return;
+    const prefix = `${principal.tenant}\u0000`;
+    const keys = [...this.environments.keys()].filter((key) => key.startsWith(prefix));
+    let excess = keys.length - max;
+    if (excess <= 0) return;
+    for (const key of keys) {
+      if (excess <= 0) break;
+      const [, projectId, worktreeId] = key.split("\u0000");
+      if (!projectId || !worktreeId) continue;
+      // Never evict the entry this acquire just produced (nor one with a live
+      // run): the cap is a bound on the IDLE cache, not a reason to drop the
+      // environment the caller is about to use.
+      if (key === keepKey) continue;
+      if (this.local.eviction?.isBusy?.(principal, projectId, worktreeId)) continue;
+      const environment = this.environments.get(key);
+      this.environments.delete(key);
+      excess -= 1;
+      if (environment !== undefined) {
+        void Promise.resolve()
+          .then(() => environment.adapter.dispose?.())
+          .catch((err: unknown) => {
+            console.error(
+              `[transport] evicting an idle environment failed (${projectId}/${worktreeId})`,
+              err,
+            );
+          });
+      }
+    }
   }
 
   async release(principal: Principal, projectId: Id, worktreeId?: Id): Promise<void> {

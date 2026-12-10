@@ -56,11 +56,23 @@ export interface CorsConfig {
   credentials?: boolean;
 }
 
+/** "Does this environment have a run in flight right now?" */
+export interface RunActivity {
+  isBusy(tenant: string, projectId: Id, worktreeId: Id): boolean;
+}
+
 export interface Backend {
   principal: PrincipalResolver;
   environments: EnvironmentProvider;
   cors: CorsConfig;
   quota?: QuotaPolicy;
+  /**
+   * The live-run activity probe the environment cache's LRU consults. The
+   * server fills it in once its run registry exists (the registry is a
+   * per-process controller, and a provider is built before the server);
+   * absent = nothing is ever busy, so the LRU may evict anything idle.
+   */
+  runActivity?: RunActivity;
   /** Upload/quota caps for the workspace file service. */
   workspaceLimits?: WorkspaceLimits;
   /**
@@ -156,6 +168,8 @@ export interface EnterpriseContext {
 }
 
 const DEFAULT_RUNTIME = "dsh";
+/** Per-user cap on cached worktree environments (each is a live runtime child). */
+export const DEFAULT_MAX_ENVIRONMENTS_PER_USER = 4;
 
 /**
  * The runtime modules the DEFAULT single-user install loads, read from this
@@ -358,6 +372,11 @@ async function localBackend(
   // worktree's Sessions share the adapter built for it (and, for dsh, one
   // harness child with that cwd).
   const recordStore = toRecordStoreLike(records);
+  // The cache's LRU asks "does this environment have a run in flight?" — a
+  // question only the server's run registry can answer, and the provider is
+  // built before the server. The holder is shared: the server assigns the real
+  // probe onto THIS object, and the provider reads it per eviction.
+  const runActivity: RunActivity = { isBusy: () => false };
   const environments = new LocalEnvironmentProvider({
     environmentFor: async (principal, projectId, worktreeId) => {
       const workspace = localWorkspace(env, projectId, worktreeId);
@@ -431,11 +450,20 @@ async function localBackend(
         );
       return { adapter, workspace };
     },
+    // A cached environment is a live runtime child, so the cache is bounded per
+    // principal (docs/design/multi-user-deployment.md §10.3). An idle child is
+    // dropped LRU-first; a child with a run in flight is never dropped.
+    eviction: {
+      maxPerPrincipal: positiveInt(env.GPS_MAX_ENVIRONMENTS_PER_USER) ?? DEFAULT_MAX_ENVIRONMENTS_PER_USER,
+      isBusy: (principal, projectId, worktreeId) =>
+        runActivity.isBusy(principal.tenant, projectId, worktreeId),
+    },
   });
 
   return {
     principal: new LocalPrincipalResolver(),
     environments,
+    runActivity,
     // No browser ever talks to the service directly (every hop is the web
     // app's server-side proxy), so no origin needs reflecting. Reflecting any
     // origin would let a malicious page drive the credential-free local

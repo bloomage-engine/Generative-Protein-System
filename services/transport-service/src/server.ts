@@ -187,6 +187,13 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
   // acquisition that would BUILD the child it means to stop).
   const runRegistry = createRunRegistry();
   app.decorate("runRegistry", runRegistry);
+  // The environment cache's LRU must never evict a child with a turn in flight;
+  // the registry is the one place that knows. The holder was created with the
+  // provider (composition), so this assignment reaches it.
+  if (backend.runActivity) {
+    backend.runActivity.isBusy = (tenant, projectId, worktreeId) =>
+      runRegistry.isBusy(tenant, projectId, worktreeId);
+  }
   const activeRuns = runRegistry.activeRuns;
   /**
    * The structure file each (Project, Worktree) is CURRENTLY VIEWING, reported

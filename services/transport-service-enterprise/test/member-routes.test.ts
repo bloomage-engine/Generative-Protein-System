@@ -59,6 +59,7 @@ async function build(): Promise<{
     activeRuns: new Set<string>(),
     add: () => {},
     remove: () => {},
+    isBusy: () => false,
     revoke: (selector) => {
       revoked.push(selector);
       return 1;

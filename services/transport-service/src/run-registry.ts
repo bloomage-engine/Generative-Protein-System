@@ -53,6 +53,11 @@ export interface RunRegistry {
   /** Forget a settled run. */
   remove(runKey: string): void;
   /**
+   * Whether this environment has a run in flight. The environment cache's LRU
+   * consults it so an idle child can be dropped but a streaming one never is.
+   */
+  isBusy(tenant: string, projectId: Id, worktreeId: Id): boolean;
+  /**
    * Abort every live run matching the selector and return how many were
    * aborted. Best-effort per run: a runtime that cannot cancel is disposed of
    * by the caller's environment release instead.
@@ -76,6 +81,14 @@ export function createRunRegistry(): RunRegistry {
     remove(runKey) {
       runs.delete(runKey);
       this.activeRuns.delete(runKey);
+    },
+    isBusy(tenant, projectId, worktreeId) {
+      for (const run of runs.values()) {
+        if (run.tenant !== tenant) continue;
+        if (run.projectId !== projectId) continue;
+        if (run.worktreeId === worktreeId) return true;
+      }
+      return false;
     },
     revoke(selector) {
       let aborted = 0;

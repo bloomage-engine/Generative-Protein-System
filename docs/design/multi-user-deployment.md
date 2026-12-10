@@ -22,9 +22,10 @@ concurrent runs per user (`GPS_MAX_RUNS_PER_USER`, default 2, 429).
 **Mid-flight revocation** is wired: member removal, an editor→viewer downgrade,
 account disable and an admin password reset abort the affected live runs through
 the service's `runRegistry` (the abort goes to the run's own adapter; no
-environment is acquired) and release/dispose the affected environments. Storage
-quotas, the per-user environment LRU, the SQLite RECORD store and the
-deployment-level egress allowlist remain follow-ups.
+environment is acquired) and release/dispose the affected environments. The
+environment cache is also bounded per user (`GPS_MAX_ENVIRONMENTS_PER_USER`,
+default 4) with an LRU that never evicts a running turn. Storage quotas, the
+SQLite RECORD store and the deployment-level egress allowlist remain follow-ups.
 
 This is the implementation-level contract for running one Generative Protein
 System deployment for a team: local accounts, per-user Projects, explicit
@@ -858,9 +859,12 @@ the service user.
 
 > Implementation note (2026-12): the per-user concurrent-run cap IS enforced in
 > the transport route (`GPS_MAX_RUNS_PER_USER`, default 2; another session gets
-> 429). Upload size / per-user workspace / per-Project storage quotas and the LRU
-> environment cap are NOT implemented yet (the existing upload cap is
-> deployment-global).
+> 429), and the environment cache IS bounded per user
+> (`GPS_MAX_ENVIRONMENTS_PER_USER`, default 4). Eviction is LRU within one
+> principal and skips any environment with a live run — the cache never cuts a
+> streaming answer to honour the cap (it may be exceeded by the busy set).
+> Upload size / per-user workspace / per-Project storage quotas are NOT
+> implemented yet (the existing upload cap is deployment-global).
 
 Through the existing `QuotaPolicy` seam plus transport counters:
 
