@@ -28,9 +28,39 @@ export interface CurrentUser {
 }
 
 export const DEFAULT_ADMIN_USERS_API = "/api/admin/users";
+export const DEFAULT_ADMIN_USAGE_API = "/api/admin/usage";
+export const DEFAULT_MODEL_PRICES_API = "/api/admin/model-prices";
 export const DEFAULT_AUTH_ME_API = "/api/auth/me";
 export const DEFAULT_AUTH_PASSWORD_API = "/api/auth/password";
 export const DEFAULT_AUTH_LOGOUT_API = "/api/auth/logout";
+
+export interface UsageUser {
+  userId: string;
+  email: string;
+  displayName: string;
+  role: AdminRole;
+  disabled: boolean;
+  dailyPoints: number;
+  used: number;
+  remaining: number;
+  inputTokens: number;
+  outputTokens: number;
+  calls: number;
+}
+
+export interface UsageReport {
+  day: string;
+  companyUsed: number;
+  companyCap: number;
+  users: UsageUser[];
+}
+
+export interface ModelPrice {
+  provider: string;
+  model: string;
+  input: number;
+  output: number;
+}
 
 async function requestQuiet(url: string, init?: RequestInit): Promise<Response> {
   return fetch(url, {
@@ -112,4 +142,39 @@ export async function changePassword(
 /** Clear the session cookie. */
 export async function logout(api: string = DEFAULT_AUTH_LOGOUT_API): Promise<void> {
   await request<{ ok: true }>(api, { method: "POST" });
+}
+
+/** Today's (or a chosen day's) per-user usage and the company total. */
+export async function fetchUsage(
+  api: string = DEFAULT_ADMIN_USAGE_API,
+  day?: string,
+): Promise<UsageReport> {
+  const query = day ? `?day=${encodeURIComponent(day)}` : "";
+  return request<UsageReport>(`${api}${query}`);
+}
+
+/** Set a user's daily point grant (0 = company pool disabled for them). */
+export async function setAllowance(
+  api: string,
+  userId: string,
+  dailyPoints: number,
+): Promise<void> {
+  await request<{ ok: true }>(`${api}/${encodeURIComponent(userId)}/allowance`, {
+    method: "PUT",
+    body: JSON.stringify({ dailyPoints }),
+  });
+}
+
+export async function fetchModelPrices(
+  api: string = DEFAULT_MODEL_PRICES_API,
+): Promise<ModelPrice[]> {
+  const body = await request<{ prices: ModelPrice[] }>(api);
+  return body.prices;
+}
+
+export async function setModelPrice(
+  api: string,
+  input: { provider: string; model: string; input: number; output: number },
+): Promise<void> {
+  await request<{ ok: true }>(api, { method: "PUT", body: JSON.stringify(input) });
 }

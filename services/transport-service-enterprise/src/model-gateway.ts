@@ -24,12 +24,39 @@ import type { AddressInfo } from "node:net";
 export interface ModelRoute {
   baseURL: string;
   apiKey?: string;
+  /** The provider route the upstream belongs to (used for pricing). */
+  provider?: string;
+}
+
+/** Token buckets normalized from either the dsh or OpenAI usage shapes. */
+export interface NormalizedUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+}
+
+/** The quota engine behind the gateway (points/ledger). */
+export interface ModelUsageMeter {
+  /** Remaining pool points for the user today (0 = exhausted). */
+  remaining(userId: string): Promise<number>;
+  /** Remaining points for the whole company today. */
+  companyRemaining(): Promise<number>;
+  /** Charge one model call; returns the points charged. */
+  charge(input: {
+    userId: string;
+    provider: string;
+    model: string;
+    usage: NormalizedUsage;
+  }): Promise<number>;
 }
 
 export interface ModelGatewayOptions {
   secret: string;
   /** Resolve the upstream for a model id ("" when the request names none). */
   resolveRoute: (model: string) => Promise<ModelRoute | null>;
+  /** Optional quota engine; absent = forward without admission/charging. */
+  meter?: ModelUsageMeter;
   log?: (message: string) => void;
 }
 
@@ -157,6 +184,36 @@ async function handle(
 
   const body = await readBody(req);
   const model = modelOf(body);
+
+  // Admission: the pool (per-user grant and company cap) is checked BEFORE the
+  // call. The charge happens after the response's usage is seen.
+  if (options.meter) {
+    let remaining = 0;
+    let company = 0;
+    try {
+      [remaining, company] = await Promise.all([
+        options.meter.remaining(claims.sub),
+        options.meter.companyRemaining(),
+      ]);
+    } catch (err) {
+      log(`[model-gateway] quota check failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (remaining <= 0) {
+      res.writeHead(429, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          error: { message: "今日模型积分已用完，请等待明天重置或联系管理员。" },
+        }),
+      );
+      return;
+    }
+    if (company <= 0) {
+      res.writeHead(429, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "公司今日模型额度已用完。" } }));
+      return;
+    }
+  }
+
   let route: ModelRoute | null = null;
   try {
     route = await options.resolveRoute(model);
@@ -181,7 +238,36 @@ async function handle(
   const transport = target.protocol === "https:" ? httpsRequest : httpRequest;
   const upstream = transport(target, { method: req.method, headers }, (upstreamRes) => {
     res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
-    upstreamRes.pipe(res);
+    if (!options.meter) {
+      upstreamRes.pipe(res);
+      return;
+    }
+    // Stream promptly, but keep a bounded tail so the usage (usually in the
+    // final SSE chunk or the JSON body) can be charged after the response.
+    let tail = "";
+    upstreamRes.setEncoding("utf8");
+    upstreamRes.pipe(res, { end: false });
+    upstreamRes.on("data", (chunk: string) => {
+      tail += chunk;
+      if (tail.length > 512 * 1024) tail = tail.slice(-512 * 1024);
+    });
+    upstreamRes.on("end", () => {
+      res.end();
+      const usage = extractUsage(tail);
+      if (!usage) return;
+      void options
+        .meter!.charge({
+          userId: claims.sub,
+          provider: route?.provider ?? "",
+          model,
+          usage,
+        })
+        .catch((err: unknown) =>
+          log(
+            `[model-gateway] usage charge failed: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+        );
+    });
   });
   upstream.on("error", (err) => {
     log(`[model-gateway] upstream failed: ${err.message}`);
@@ -239,6 +325,52 @@ function forwardedHeaders(
 
 function sign(body: string, secret: string): string {
   return createHmac("sha256", secret).update(body).digest("base64url");
+}
+
+/** The last usage seen in a JSON body or an SSE stream, normalized. */
+function extractUsage(body: string): NormalizedUsage | null {
+  const fromValue = (value: unknown): NormalizedUsage | null => {
+    if (!value || typeof value !== "object") return null;
+    const root = value as Record<string, unknown>;
+    const usage =
+      root["usage"] && typeof root["usage"] === "object"
+        ? (root["usage"] as Record<string, unknown>)
+        : root;
+    const num = (raw: unknown): number =>
+      typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : 0;
+    const details =
+      usage["prompt_tokens_details"] && typeof usage["prompt_tokens_details"] === "object"
+        ? (usage["prompt_tokens_details"] as Record<string, unknown>)
+        : {};
+    const inputTokens = num(usage["inputTokens"]) || num(usage["prompt_tokens"]);
+    const outputTokens = num(usage["outputTokens"]) || num(usage["completion_tokens"]);
+    const cacheReadTokens = num(usage["cacheReadTokens"]) || num(details["cached_tokens"]);
+    const cacheWriteTokens = num(usage["cacheWriteTokens"]);
+    if (inputTokens === 0 && outputTokens === 0) return null;
+    return { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens };
+  };
+
+  try {
+    const parsed = JSON.parse(body) as unknown;
+    const usage = fromValue(parsed);
+    if (usage) return usage;
+  } catch {
+    /* not a JSON body: fall through to SSE */
+  }
+  let found: NormalizedUsage | null = null;
+  for (const line of body.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:")) continue;
+    const payload = trimmed.slice("data:".length).trim();
+    if (!payload || payload === "[DONE]") continue;
+    try {
+      const usage = fromValue(JSON.parse(payload) as unknown);
+      if (usage) found = usage;
+    } catch {
+      /* a partial/non-JSON data line */
+    }
+  }
+  return found;
 }
 
 function base64url(value: string): string {

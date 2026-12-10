@@ -2,14 +2,18 @@
 
 import * as React from "react";
 import {
+  DEFAULT_ADMIN_USAGE_API,
   DEFAULT_ADMIN_USERS_API,
   createAdminUser,
   fetchAdminUsers,
+  fetchUsage,
   resetAdminUserPassword,
   setAdminUserDisabled,
   setAdminUserRole,
+  setAllowance,
   type AdminRole,
   type AdminUser,
+  type UsageReport,
 } from "@gps/transport-client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,6 +28,8 @@ const MIN_PASSWORD = 8;
  */
 export function UsersTab({ selfId }: { selfId: string }) {
   const [users, setUsers] = React.useState<AdminUser[] | null>(null);
+  const [usage, setUsage] = React.useState<UsageReport | null>(null);
+  const [allowanceDrafts, setAllowanceDrafts] = React.useState<Record<string, string>>({});
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
@@ -38,7 +44,12 @@ export function UsersTab({ selfId }: { selfId: string }) {
     setBusy(true);
     setError(null);
     try {
-      setUsers(await fetchAdminUsers(DEFAULT_ADMIN_USERS_API));
+      const [list, report] = await Promise.all([
+        fetchAdminUsers(DEFAULT_ADMIN_USERS_API),
+        fetchUsage(DEFAULT_ADMIN_USAGE_API).catch(() => null),
+      ]);
+      setUsers(list);
+      setUsage(report);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -89,6 +100,25 @@ export function UsersTab({ selfId }: { selfId: string }) {
       setResetFor(null);
       setResetPassword("");
       setNotice(`已重置 ${user.email} 的密码。`);
+    });
+  };
+
+  const saveAllowance = (user: AdminUser) => {
+    const row = usage?.users.find((entry) => entry.userId === user.id);
+    const raw = allowanceDrafts[user.id] ?? String(row?.dailyPoints ?? 100);
+    const points = Number(raw);
+    if (!Number.isSafeInteger(points) || points < 0) {
+      setError("每日额度必须是非负整数。");
+      return;
+    }
+    void run(async () => {
+      await setAllowance(DEFAULT_ADMIN_USERS_API, user.id, points);
+      setAllowanceDrafts((drafts) => {
+        const next = { ...drafts };
+        delete next[user.id];
+        return next;
+      });
+      setNotice(`已把 ${user.email} 的每日额度设为 ${points} 分。`);
     });
   };
 
@@ -151,12 +181,19 @@ export function UsersTab({ selfId }: { selfId: string }) {
       {notice ? <p className="text-primary text-xs">{notice}</p> : null}
       {error ? <p className="text-destructive text-xs">{error}</p> : null}
 
+      {usage ? (
+        <p className="text-muted-foreground text-xs">
+          今日公司用量：{usage.companyUsed} / {usage.companyCap} 积分（{usage.day}）
+        </p>
+      ) : null}
+
       {users === null ? (
         <p className="text-muted-foreground text-sm">加载中…</p>
       ) : (
         <ul className="divide-y rounded-md border">
           {users.map((user) => {
             const isSelf = user.id === selfId;
+            const usageUser = usage?.users.find((entry) => entry.userId === user.id);
             return (
               <li key={user.id} className="space-y-2 px-3 py-2">
                 <div className="flex items-center gap-3">
@@ -206,6 +243,36 @@ export function UsersTab({ selfId }: { selfId: string }) {
                   >
                     {user.disabled ? "启用" : "禁用"}
                   </Button>
+                </div>
+                <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                  <span>
+                    今日 {usageUser?.used ?? 0} 分 · 剩余 {usageUser?.remaining ?? "—"} 分
+                  </span>
+                  <label className="flex items-center gap-1">
+                    每日额度
+                    <Input
+                      type="number"
+                      min={0}
+                      className="h-7 w-20 text-xs"
+                      value={allowanceDrafts[user.id] ?? String(usageUser?.dailyPoints ?? 100)}
+                      onChange={(event) =>
+                        setAllowanceDrafts((drafts) => ({
+                          ...drafts,
+                          [user.id]: event.target.value,
+                        }))
+                      }
+                      disabled={busy}
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      disabled={busy}
+                      onClick={() => saveAllowance(user)}
+                    >
+                      保存
+                    </Button>
+                  </label>
                 </div>
                 {resetFor === user.id ? (
                   <div className="flex items-center gap-2">

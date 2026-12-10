@@ -80,3 +80,69 @@ test("the gateway authenticates, injects the upstream key, and streams the respo
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
   }
 });
+
+test("the gateway checks the pool before forwarding and charges the response usage", async () => {
+  const upstream = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        choices: [],
+        usage: { prompt_tokens: 1000, completion_tokens: 500, prompt_tokens_details: { cached_tokens: 200 } },
+      }),
+    );
+  });
+  const upstreamUrl = await listen(upstream);
+  const charges: Array<{ usage: { inputTokens: number; outputTokens: number } }> = [];
+  let remaining = 10;
+  let company = 100;
+  const gateway = await startModelGateway({
+    secret: SECRET,
+    resolveRoute: async () => ({ baseURL: upstreamUrl, apiKey: "key", provider: "p1" }),
+    meter: {
+      remaining: async () => remaining,
+      companyRemaining: async () => company,
+      charge: async (input) => {
+        charges.push(input);
+        return 1;
+      },
+    },
+  });
+  try {
+    const token = signModelToken({ sub: "u1", pid: "p1", wid: "main" }, SECRET);
+    const response = await fetch(`${gateway.url}/v1/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "m1", messages: [] }),
+    });
+    assert.equal(response.status, 200);
+    await response.json();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(charges.length, 1);
+    assert.deepEqual(charges[0]?.usage, {
+      inputTokens: 1000,
+      outputTokens: 500,
+      cacheReadTokens: 200,
+      cacheWriteTokens: 0,
+    });
+
+    remaining = 0;
+    const blocked = await fetch(`${gateway.url}/v1/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "m1", messages: [] }),
+    });
+    assert.equal(blocked.status, 429);
+
+    remaining = 10;
+    company = 0;
+    const capped = await fetch(`${gateway.url}/v1/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "m1", messages: [] }),
+    });
+    assert.equal(capped.status, 429);
+  } finally {
+    await gateway.close();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
+});

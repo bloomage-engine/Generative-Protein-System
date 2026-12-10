@@ -20,10 +20,11 @@ import { createAclDirectory } from "./acl.js";
 import { registerAuthRoutes } from "./auth-routes.js";
 import { openIdentityStore, type IdentityStore, type UserRow } from "./identity.js";
 import { registerMemberRoutes } from "./member-routes.js";
-import { startModelGateway, type ModelGateway, type ModelRoute } from "./model-gateway.js";
+import { startModelGateway, type ModelGateway, type ModelRoute, type ModelUsageMeter } from "./model-gateway.js";
 import { hashPassword } from "./password.js";
 import { JwtPrincipalResolver } from "./principal.js";
 import { prepareSandbox } from "./sandbox.js";
+import { registerUsageRoutes } from "./usage-routes.js";
 
 const MIN_SECRET_LENGTH = 16;
 const MIN_PASSWORD_LENGTH = 8;
@@ -86,6 +87,8 @@ export async function createBackend(
   // never enters its env or its home. Requires the runtime's model-route seam.
   const runtimeName = env.TRANSPORT_RUNTIME ?? "dsh";
   const runtimePlugin = _plugins?.find((plugin) => plugin.runtime === runtimeName);
+  const companyCap = positiveInt(env.GPS_MODEL_DAILY_COMPANY_POINTS) ?? 2000;
+  const today = (): string => new Date().toISOString().slice(0, 10);
   let gateway: ModelGateway | null = null;
   if (runtimePlugin?.models && runtimePlugin.modelRoute) {
     const admin = runtimePlugin.models(env);
@@ -102,9 +105,37 @@ export async function createBackend(
         config.providers.find((entry) => entry.models.some((option) => option.id === model))?.id ??
         config.active?.provider;
       if (!provider) return null;
-      return runtimePlugin.modelRoute!(env, provider);
+      const route = await runtimePlugin.modelRoute!(env, provider);
+      return route ? { ...route, provider } : null;
     };
-    gateway = await startModelGateway({ secret, resolveRoute });
+    const meter: ModelUsageMeter = {
+      async remaining(userId) {
+        return (await identity.dailyAllowance(userId)) - (await identity.usedPoints(userId, today()));
+      },
+      async companyRemaining() {
+        return companyCap - (await identity.companyPoints(today()));
+      },
+      async charge({ userId, provider, model, usage }) {
+        const price = await identity.priceFor(provider, model);
+        const points =
+          Math.ceil((usage.inputTokens + usage.cacheReadTokens + usage.cacheWriteTokens) / 1000) *
+            price.input +
+          Math.ceil(usage.outputTokens / 1000) * price.output;
+        await identity.charge({
+          userId,
+          day: today(),
+          provider,
+          model,
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          cacheReadTokens: usage.cacheReadTokens,
+          cacheWriteTokens: usage.cacheWriteTokens,
+          points,
+        });
+        return points;
+      },
+    };
+    gateway = await startModelGateway({ secret, resolveRoute, meter });
     env.GPS_MODEL_GATEWAY_URL = gateway.url;
     console.log(
       `[enterprise] model gateway on ${gateway.url}; company credentials stay in the service`,
@@ -118,9 +149,9 @@ export async function createBackend(
   console.warn(
     `[enterprise] hosted identity, Project ACL and the dsh sandbox are enabled (sandbox ${
       env.GPS_SANDBOX === "off" ? "OFF (evaluation only)" : "ON"
-    }). Per-user harness homes are isolated. ` +
-      "Model quotas (points/BYO) are NOT implemented yet; the deployment-level egress " +
-      "allowlist remains the operator's responsibility (GPS_EGRESS_ENFORCED).",
+    }). Per-user harness homes are isolated; the model gateway enforces the daily points grant ` +
+      "and the company cap. BYO keys are NOT implemented yet; the deployment-level egress allowlist " +
+      "remains the operator's responsibility (GPS_EGRESS_ENFORCED).",
   );
 
   return {
@@ -140,6 +171,7 @@ export async function createBackend(
         projectNameOf: async (projectId) =>
           (await records.getProject(projectId))?.name ?? projectId,
       });
+      registerUsageRoutes(app, { identity, companyCap });
       if (gateway) {
         app.addHook("onClose", async () => {
           await gateway?.close();

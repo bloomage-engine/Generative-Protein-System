@@ -42,6 +42,24 @@ export interface ShareLinkRow {
   revokedAt: string | null;
 }
 
+/** The default daily point grant when a user has no allowance row. */
+export const DEFAULT_DAILY_POINTS = 100;
+
+export interface UsageRow {
+  userId: string;
+  points: number;
+  inputTokens: number;
+  outputTokens: number;
+  calls: number;
+}
+
+export interface ModelPrice {
+  provider: string;
+  model: string;
+  input: number;
+  output: number;
+}
+
 /** An email-bound invitation (only the matching account can accept it). */
 export interface InviteRow {
   id: string;
@@ -135,6 +153,30 @@ export interface IdentityStore {
   declineInvite(id: string, userId: string): Promise<boolean>;
   /** Redeem an email invite's link token (same email check). */
   redeemInviteToken(token: string, userId: string): Promise<{ projectId: string; role: ProjectRole } | null>;
+  // -- Model usage / points (the admin quota ledger) --------------------------
+  /** The user's daily pool grant (default 100). */
+  dailyAllowance(userId: string): Promise<number>;
+  setDailyAllowance(userId: string, points: number, updatedBy?: string): Promise<void>;
+  /** Points charged today (pool channel only). */
+  usedPoints(userId: string, day: string): Promise<number>;
+  /** Company-wide points charged today (pool channel only). */
+  companyPoints(day: string): Promise<number>;
+  usageReport(day: string): Promise<UsageRow[]>;
+  /** Current price in points per 1k tokens (default 1/1). */
+  priceFor(provider: string, model: string): Promise<{ input: number; output: number }>;
+  setPrice(provider: string, model: string, input: number, output: number): Promise<void>;
+  listPrices(): Promise<ModelPrice[]>;
+  charge(input: {
+    userId: string;
+    day: string;
+    provider: string;
+    model: string;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens: number;
+    points: number;
+  }): Promise<void>;
   close(): void;
 }
 
@@ -209,6 +251,36 @@ export function openIdentityStore(
       revoked_at  TEXT
     );
     CREATE INDEX IF NOT EXISTS invites_email ON invites(email);
+    CREATE TABLE IF NOT EXISTS user_allowances (
+      user_id      TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      daily_points INTEGER NOT NULL DEFAULT 100,
+      updated_by   TEXT,
+      updated_at   TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS model_prices (
+      provider            TEXT NOT NULL,
+      model               TEXT NOT NULL,
+      input_points_per_1k INTEGER NOT NULL,
+      output_points_per_1k INTEGER NOT NULL,
+      updated_at          TEXT NOT NULL,
+      PRIMARY KEY (provider, model)
+    );
+    CREATE TABLE IF NOT EXISTS usage_ledger (
+      id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id            TEXT NOT NULL,
+      day                TEXT NOT NULL,
+      provider           TEXT NOT NULL,
+      model              TEXT NOT NULL,
+      input_tokens       INTEGER NOT NULL DEFAULT 0,
+      output_tokens      INTEGER NOT NULL DEFAULT 0,
+      cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+      cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+      points             INTEGER NOT NULL,
+      channel            TEXT NOT NULL DEFAULT 'pool' CHECK (channel IN ('pool','byok')),
+      at                 TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS usage_ledger_user_day ON usage_ledger(user_id, day);
+    CREATE INDEX IF NOT EXISTS usage_ledger_day ON usage_ledger(day);
   `);
 
   const now = options.now ?? (() => new Date().toISOString());
@@ -518,6 +590,122 @@ export function openIdentityStore(
       const row = db.prepare("SELECT * FROM invites WHERE token_hash = ?").get(sha256(token));
       if (!row) return null;
       return resolveInviteFor(row, userId);
+    },
+
+    async dailyAllowance(userId) {
+      const row = db
+        .prepare("SELECT daily_points FROM user_allowances WHERE user_id = ?")
+        .get(userId);
+      return row ? Number(row["daily_points"]) : DEFAULT_DAILY_POINTS;
+    },
+
+    async setDailyAllowance(userId, points, updatedBy) {
+      db.prepare(
+        `INSERT INTO user_allowances (user_id, daily_points, updated_by, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           daily_points = excluded.daily_points,
+           updated_by = excluded.updated_by,
+           updated_at = excluded.updated_at`,
+      ).run(userId, Math.max(0, Math.trunc(points)), updatedBy ?? null, now());
+    },
+
+    async usedPoints(userId, day) {
+      const row = db
+        .prepare(
+          `SELECT COALESCE(SUM(points), 0) AS n FROM usage_ledger
+           WHERE user_id = ? AND day = ? AND channel = 'pool'`,
+        )
+        .get(userId, day);
+      return Number(row?.["n"] ?? 0);
+    },
+
+    async companyPoints(day) {
+      const row = db
+        .prepare(
+          `SELECT COALESCE(SUM(points), 0) AS n FROM usage_ledger
+           WHERE day = ? AND channel = 'pool'`,
+        )
+        .get(day);
+      return Number(row?.["n"] ?? 0);
+    },
+
+    async usageReport(day) {
+      return db
+        .prepare(
+          `SELECT user_id, SUM(points) AS points,
+                  SUM(input_tokens) AS input_tokens,
+                  SUM(output_tokens) AS output_tokens,
+                  COUNT(*) AS calls
+             FROM usage_ledger
+            WHERE day = ? AND channel = 'pool'
+            GROUP BY user_id`,
+        )
+        .all(day)
+        .map((row) => ({
+          userId: String(row["user_id"]),
+          points: Number(row["points"] ?? 0),
+          inputTokens: Number(row["input_tokens"] ?? 0),
+          outputTokens: Number(row["output_tokens"] ?? 0),
+          calls: Number(row["calls"] ?? 0),
+        }));
+    },
+
+    async priceFor(provider, model) {
+      const row = db
+        .prepare(
+          "SELECT input_points_per_1k, output_points_per_1k FROM model_prices WHERE provider = ? AND model = ?",
+        )
+        .get(provider, model);
+      return row
+        ? {
+            input: Number(row["input_points_per_1k"]),
+            output: Number(row["output_points_per_1k"]),
+          }
+        : { input: 1, output: 1 };
+    },
+
+    async setPrice(provider, model, input, output) {
+      db.prepare(
+        `INSERT INTO model_prices (provider, model, input_points_per_1k, output_points_per_1k, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(provider, model) DO UPDATE SET
+           input_points_per_1k = excluded.input_points_per_1k,
+           output_points_per_1k = excluded.output_points_per_1k,
+           updated_at = excluded.updated_at`,
+      ).run(provider, model, Math.max(0, Math.trunc(input)), Math.max(0, Math.trunc(output)), now());
+    },
+
+    async listPrices() {
+      return db
+        .prepare("SELECT provider, model, input_points_per_1k, output_points_per_1k FROM model_prices ORDER BY provider, model")
+        .all()
+        .map((row) => ({
+          provider: String(row["provider"]),
+          model: String(row["model"]),
+          input: Number(row["input_points_per_1k"]),
+          output: Number(row["output_points_per_1k"]),
+        }));
+    },
+
+    async charge(input) {
+      db.prepare(
+        `INSERT INTO usage_ledger
+           (user_id, day, provider, model, input_tokens, output_tokens,
+            cache_read_tokens, cache_write_tokens, points, channel, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pool', ?)`,
+      ).run(
+        input.userId,
+        input.day,
+        input.provider,
+        input.model,
+        input.inputTokens,
+        input.outputTokens,
+        input.cacheReadTokens,
+        input.cacheWriteTokens,
+        Math.max(0, Math.trunc(input.points)),
+        now(),
+      );
     },
 
     close() {

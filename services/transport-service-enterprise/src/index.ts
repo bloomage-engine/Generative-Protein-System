@@ -11,7 +11,10 @@ export type { AclDirectoryOptions } from "./acl.js";
 export { registerAuthRoutes } from "./auth-routes.js";
 export { registerMemberRoutes } from "./member-routes.js";
 export type { MemberRoutesOptions } from "./member-routes.js";
+export { registerUsageRoutes } from "./usage-routes.js";
+export type { UsageRoutesOptions } from "./usage-routes.js";
 export {
+  DEFAULT_DAILY_POINTS,
   IdentityConflictError,
   normalizeEmail,
   openIdentityStore,
@@ -21,8 +24,10 @@ export type {
   IdentityStore,
   IdentityStoreOptions,
   MemberRow,
+  ModelPrice,
   ProjectRole,
   ShareLinkRow,
+  UsageRow,
   UserRole,
   UserRow,
 } from "./identity.js";

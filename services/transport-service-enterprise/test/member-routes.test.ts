@@ -7,6 +7,7 @@ import { createAclDirectory } from "../src/acl.js";
 import { registerAuthRoutes } from "../src/auth-routes.js";
 import { openIdentityStore, type IdentityStore, type UserRow } from "../src/identity.js";
 import { registerMemberRoutes } from "../src/member-routes.js";
+import { registerUsageRoutes } from "../src/usage-routes.js";
 import { hashPassword } from "../src/password.js";
 import { JwtPrincipalResolver } from "../src/principal.js";
 
@@ -25,6 +26,7 @@ async function build(): Promise<{
     email: "owner@example.com",
     displayName: "Owner",
     passwordHash: await hashPassword("owner-password"),
+    role: "admin",
   });
   const bob = await identity.createUser({
     email: "bob@example.com",
@@ -66,6 +68,7 @@ async function build(): Promise<{
     cookieSecure: false,
   });
   registerMemberRoutes(app, { identity });
+  registerUsageRoutes(app, { identity, companyCap: 1000 });
   await app.ready();
   return { app, identity, projectId: project.id, owner, bob, carol };
 }
@@ -300,5 +303,61 @@ test("an email invite is visible only to its address and can be accepted or decl
     headers: auth(carol),
   });
   assert.deepEqual(after.json().invites, []);
+  await app.close();
+});
+
+test("managers read usage and set a user's daily points", async () => {
+  const { app, identity, owner, bob } = await build();
+  const admin = await token(app, "owner@example.com", "owner-password");
+  const day = new Date().toISOString().slice(0, 10);
+  await identity.charge({
+    userId: owner.id,
+    day,
+    provider: "p1",
+    model: "m1",
+    inputTokens: 1000,
+    outputTokens: 500,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    points: 7,
+  });
+
+  const report = await app.inject({
+    method: "GET",
+    url: "/api/admin/usage",
+    headers: auth(admin),
+  });
+  assert.equal(report.statusCode, 200);
+  assert.equal(report.json().companyCap, 1000);
+  assert.equal(report.json().companyUsed, 7);
+  assert.equal(
+    report.json().users.find((row: { userId: string }) => row.userId === owner.id).used,
+    7,
+  );
+
+  const put = await app.inject({
+    method: "PUT",
+    url: `/api/admin/users/${bob.id}/allowance`,
+    headers: auth(admin),
+    payload: { dailyPoints: 42 },
+  });
+  assert.equal(put.statusCode, 200);
+  const after = await app.inject({
+    method: "GET",
+    url: "/api/admin/usage",
+    headers: auth(admin),
+  });
+  assert.equal(
+    after.json().users.find((row: { userId: string }) => row.userId === bob.id).dailyPoints,
+    42,
+  );
+
+  const bobToken = await token(app, "bob@example.com", "bob-password");
+  const forbidden = await app.inject({
+    method: "GET",
+    url: "/api/admin/usage",
+    headers: auth(bobToken),
+  });
+  assert.equal(forbidden.statusCode, 403);
   await app.close();
 });
