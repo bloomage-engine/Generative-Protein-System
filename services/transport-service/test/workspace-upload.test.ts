@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  DEFAULT_MAX_UPLOAD_BYTES,
   LocalEnvironmentProvider,
   LocalPrincipalResolver,
   NullWorkspace,
@@ -156,6 +157,45 @@ test("a rejected quota answers 507 before anything is written", async () => {
         const listing = await fetch(`${base}/api/workspace/entries`);
         const body = (await listing.json()) as { entries: { name: string }[] };
         assert.deepEqual(body.entries, []);
+      },
+      { quota },
+    );
+  } finally {
+    await dispose();
+  }
+});
+
+test("a streamed upload without Content-Length is charged the upload cap to the quota", async () => {
+  const { root, dispose } = await makeRoot();
+  try {
+    const seen: number[] = [];
+    const quota: QuotaPolicy = {
+      check: async (_principal, bytes) => {
+        seen.push(bytes);
+      },
+    };
+    await withServer(
+      new FsWorkspace(root, { agentRoot: AGENT_ROOT }),
+      async (base) => {
+        // A ReadableStream body makes undici send a chunked request, i.e. NO
+        // Content-Length — the case that used to skip the quota entirely.
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("hi"));
+            controller.close();
+          },
+        });
+        const res = await fetch(
+          `${base}/api/workspace/upload?path=${encodeURIComponent("notes.md")}`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/octet-stream" },
+            body,
+            duplex: "half",
+          } as RequestInit,
+        );
+        assert.equal(res.status, 200);
+        assert.deepEqual(seen, [DEFAULT_MAX_UPLOAD_BYTES]);
       },
       { quota },
     );

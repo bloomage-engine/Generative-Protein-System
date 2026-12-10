@@ -26,6 +26,7 @@ import { startModelGateway, type ModelGateway, type ModelRoute, type ModelUsageM
 import { registerByoRoutes } from "./byo-routes.js";
 import { hashPassword } from "./password.js";
 import { JwtPrincipalResolver } from "./principal.js";
+import { createWorkspaceQuota, DEFAULT_USER_STORAGE_BYTES } from "./quota.js";
 import { prepareSandbox, setByoState } from "./sandbox.js";
 import { registerUsageRoutes } from "./usage-routes.js";
 
@@ -91,6 +92,10 @@ export async function createBackend(
   const runtimeName = env.TRANSPORT_RUNTIME ?? "dsh";
   const runtimePlugin = _plugins?.find((plugin) => plugin.runtime === runtimeName);
   const companyCap = positiveInt(env.GPS_MODEL_DAILY_COMPANY_POINTS) ?? 2000;
+  // The per-user storage quota needs the host-side Project root: with no
+  // PROJECT_ROOT there is no workspace surface at all, so nothing to bound.
+  const projectRoot = env.PROJECT_ROOT;
+  const userStorageBytes = positiveInt(env.GPS_USER_STORAGE_BYTES) ?? DEFAULT_USER_STORAGE_BYTES;
   const today = (): string => new Date().toISOString().slice(0, 10);
   let gateway: ModelGateway | null = null;
   let modelConfig: (() => Promise<RuntimeModelConfig>) | null = null;
@@ -167,6 +172,17 @@ export async function createBackend(
     ...base,
     directory,
     principal,
+    // The per-user storage quota: a directory walk over the Projects the user
+    // can reach, cached for a minute and reserved per declared upload.
+    ...(projectRoot
+      ? {
+          quota: createWorkspaceQuota({
+            identity,
+            projectRoot,
+            limitBytes: userStorageBytes,
+          }),
+        }
+      : {}),
     // The SERVICE CORE owns the Project/Session lifecycle routes (the record is
     // its seam), so it calls this hook; the audit row lands in the same table
     // the enterprise routes write.

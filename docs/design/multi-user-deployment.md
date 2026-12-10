@@ -886,15 +886,22 @@ the service user.
 > (`GPS_MAX_ENVIRONMENTS_PER_USER`, default 4). Eviction is LRU within one
 > principal and skips any environment with a live run — the cache never cuts a
 > streaming answer to honour the cap (it may be exceeded by the busy set).
-> Upload size / per-user workspace / per-Project storage quotas are NOT
-> implemented yet (the existing upload cap is deployment-global).
+> The **per-user storage quota** IS enforced at upload admission
+> (`GPS_USER_STORAGE_BYTES`, default 5 GiB): `createWorkspaceQuota` sums the
+> on-disk size of every Project the user can reach (the agent writes through its
+> own tools, so only a directory walk tells the truth), caches it for 60 s, and
+> RESERVES each declared upload so a burst cannot each pass against one cached
+> total; over-limit answers 507. A streamed upload without `Content-Length` is
+> charged the upload cap, so a chunked body cannot step around it. The 100 MB
+> per-upload cap remains deployment-global; a per-Project quota is NOT
+> implemented.
 
 Through the existing `QuotaPolicy` seam plus transport counters:
 
 | Limit | Default | Answer |
 |---|---|---|
 | concurrent runs per user | 2 | 429 |
-| upload size / per-user workspace bytes | 100 MB / 5 GB | 413 / 507 |
+| upload size / per-user workspace bytes | 100 MB / 5 GB ✅ | 413 / 507 |
 | per-Project workspace bytes | 20 GB | 507 |
 | live environments (per user / total) | 3 / 12 | LRU eviction |
 

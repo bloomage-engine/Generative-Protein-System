@@ -1130,22 +1130,21 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     return scope.withWorkspaceWrite(request, reply, async ({ principal, environment }) => {
       // The caps are checked only once the Project has a workspace, so a
       // deployment with none answers 503 rather than 413.
-      if (Number.isFinite(declared)) {
-        if (declared > maxBytes) {
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        return reply
+          .code(413)
+          .send({ error: `upload is ${declared} bytes, over the ${maxBytes}-byte cap` });
+      }
+      if (backend.quota) {
+        // A streamed upload declares no size; charge it the upload cap so a
+        // chunked body cannot step around the quota by omitting Content-Length.
+        const expected = Number.isFinite(declared) ? declared : maxBytes;
+        try {
+          await backend.quota.check(principal, expected);
+        } catch (err) {
           return reply
-            .code(413)
-            .send({ error: `upload is ${declared} bytes, over the ${maxBytes}-byte cap` });
-        }
-        // Quota is checked up front when the client declared a size; a streamed
-        // upload without Content-Length is bounded by `maxBytes` instead.
-        if (backend.quota) {
-          try {
-            await backend.quota.check(principal, declared);
-          } catch (err) {
-            return reply
-              .code(507)
-              .send({ error: err instanceof Error ? err.message : "quota exceeded" });
-          }
+            .code(507)
+            .send({ error: err instanceof Error ? err.message : "quota exceeded" });
         }
       }
 
