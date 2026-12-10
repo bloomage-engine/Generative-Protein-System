@@ -73,6 +73,12 @@ cp services/transport-service/.env.example services/transport-service/.env
 npm run start:server   # service on loopback + web on :3000
 ```
 
+Ports live in the same `.env`: `PORT` (service), `WEB_PORT` (web, default 3000),
+`HOST` (web bind address, `127.0.0.1` by default), and `TRANSPORT_SERVICE_URL`
+(where the web `/api` proxy finds the service). `npm run start:server` loads
+that file, so no shell prefix is needed; an exported variable still wins, e.g.
+`WEB_PORT=3010 npm run start:server`.
+
 Open `http://<server>:3000` and sign in with the bootstrap administrator, then
 create accounts in **Settings → Users** (manager only). The service port stays
 loopback-only — put a TLS reverse proxy in front of the web port for a real

@@ -68,6 +68,11 @@ cp services/transport-service/.env.example services/transport-service/.env
 npm run start:server   # service 只监听回环，Web 在 :3000
 ```
 
+端口也写在同一个 `.env` 里：`PORT`（service）、`WEB_PORT`（Web，默认 3000）、
+`HOST`（Web 绑定地址，默认 `127.0.0.1`）、`TRANSPORT_SERVICE_URL`（Web 的
+`/api` 代理去哪里找 service）。`npm run start:server` 会读取该文件，无需命令行
+前缀；shell 里显式导出的变量仍然优先，例如 `WEB_PORT=3010 npm run start:server`。
+
 打开 `http://<服务器>:3000`，用初始管理员登录；随后在 **Settings → Users**
 （仅管理员可见）里创建同事账号。service 端口只监听回环——正式部署请在 Web
 端口前放一个 TLS 反向代理。Linux 需要 `bubblewrap`；用户命名空间不可用时

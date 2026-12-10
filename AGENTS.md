@@ -58,9 +58,14 @@ CONTEXT.md                        domain glossary (authoritative vocabulary)
   `GPS_ENTERPRISE_MODULE` to return to the complete single-user product.
 - `npm run build:server` / `npm run start:server` — the COMPANY SERVER pair:
   build the packages, service and production web, then run both in one terminal
-  (`scripts/start-server.mjs`, process groups, one Ctrl+C). The service reads
-  the multi-user `.env`, binds loopback, and the web serves :3000 behind a TLS
-  reverse proxy. The personal flow (`npm run dev` / desktop) is unchanged.
+  (`scripts/start-server.mjs`, process groups, one Ctrl+C). The launcher loads
+  the service's `.env` before reading the ports, so `PORT` (service), `WEB_PORT`
+  (web, default 3000), `HOST` (web bind address, default `127.0.0.1`; `0.0.0.0`
+  exposes it) and `TRANSPORT_SERVICE_URL` live there; an exported variable still
+  wins (Node env-file precedence), so `WEB_PORT=3010 npm run start:server` works.
+  The service reads the multi-user `.env` again itself, binds loopback, and the
+  web serves behind a TLS reverse proxy. The personal flow (`npm run dev` /
+  desktop) is unchanged.
 - `npm run start:web -- <port>` — start the PRODUCTION web build so Ctrl+C
   actually stops it. `npm start -w @gps/web -- -p 3010` chains npm → sh →
   `next start` → `next-server`; Ctrl+C only reaches the foreground group, so the
