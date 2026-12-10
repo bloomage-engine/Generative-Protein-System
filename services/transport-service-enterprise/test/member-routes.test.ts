@@ -1,0 +1,216 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import Fastify, { type FastifyInstance } from "fastify";
+import { createInMemoryRecordStore } from "@gps/record";
+import { createRecordDirectory } from "@gps/transport-service";
+import { createAclDirectory } from "../src/acl.js";
+import { registerAuthRoutes } from "../src/auth-routes.js";
+import { openIdentityStore, type IdentityStore, type UserRow } from "../src/identity.js";
+import { registerMemberRoutes } from "../src/member-routes.js";
+import { hashPassword } from "../src/password.js";
+import { JwtPrincipalResolver } from "../src/principal.js";
+
+const SECRET = "member-secret-0123456789";
+
+async function build(): Promise<{
+  app: FastifyInstance;
+  identity: IdentityStore;
+  projectId: string;
+  owner: UserRow;
+  bob: UserRow;
+  carol: UserRow;
+}> {
+  const identity = openIdentityStore(":memory:");
+  const owner = await identity.createUser({
+    email: "owner@example.com",
+    displayName: "Owner",
+    passwordHash: await hashPassword("owner-password"),
+  });
+  const bob = await identity.createUser({
+    email: "bob@example.com",
+    displayName: "Bob",
+    passwordHash: await hashPassword("bob-password"),
+  });
+  const carol = await identity.createUser({
+    email: "carol@example.com",
+    displayName: "Carol",
+    passwordHash: await hashPassword("carol-password"),
+  });
+
+  const base = createRecordDirectory({ store: createInMemoryRecordStore() });
+  const directory = createAclDirectory({ base, identity });
+  const project = await directory
+    .forPrincipal({ id: owner.id, tenant: owner.id, displayName: "Owner", roles: ["researcher"], local: false })
+    .createProject("Shared project");
+
+  const app = Fastify();
+  const resolver = new JwtPrincipalResolver(identity, SECRET);
+  app.decorateRequest("principal", null);
+  app.addHook("preHandler", async (request, reply) => {
+    const access = (request.routeOptions?.config as { access?: string } | undefined)?.access;
+    if (access === "public") return;
+    const principal = await resolver.resolve({
+      headers: request.headers as Record<string, string | undefined>,
+      url: request.url,
+    });
+    if (!principal) {
+      await reply.code(401).send("unauthorized");
+      return;
+    }
+    request.principal = principal;
+  });
+  await registerAuthRoutes(app, {
+    identity,
+    secret: SECRET,
+    ttlSeconds: 3600,
+    cookieSecure: false,
+  });
+  registerMemberRoutes(app, { identity });
+  await app.ready();
+  return { app, identity, projectId: project.id, owner, bob, carol };
+}
+
+async function token(app: FastifyInstance, email: string, password: string): Promise<string> {
+  const response = await app.inject({
+    method: "POST",
+    url: "/api/auth/login",
+    payload: { email, password },
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const match = /gps_token=([^;]+)/.exec(String(response.headers["set-cookie"]));
+  assert.ok(match);
+  return match[1]!;
+}
+
+const auth = (token: string) => ({ authorization: `Bearer ${token}` });
+
+test("owner adds members; non-owners cannot", async () => {
+  const { app, projectId, bob } = await build();
+  const owner = await token(app, "owner@example.com", "owner-password");
+  const bobToken = await token(app, "bob@example.com", "bob-password");
+
+  const added = await app.inject({
+    method: "POST",
+    url: `/api/projects/${projectId}/members`,
+    headers: auth(owner),
+    payload: { email: "bob@example.com", role: "viewer" },
+  });
+  assert.equal(added.statusCode, 200, added.body);
+  assert.equal(added.json().member.userId, bob.id);
+
+  const bobView = await app.inject({
+    method: "GET",
+    url: `/api/projects/${projectId}/members`,
+    headers: auth(bobToken),
+  });
+  assert.equal(bobView.statusCode, 200);
+  assert.equal(bobView.json().role, "viewer");
+  assert.equal(bobView.json().members.length, 2);
+
+  const denied = await app.inject({
+    method: "POST",
+    url: `/api/projects/${projectId}/members`,
+    headers: auth(bobToken),
+    payload: { email: "carol@example.com", role: "editor" },
+  });
+  assert.equal(denied.statusCode, 403);
+
+  const outsider = await token(app, "carol@example.com", "carol-password");
+  const hidden = await app.inject({
+    method: "GET",
+    url: `/api/projects/${projectId}/members`,
+    headers: auth(outsider),
+  });
+  assert.equal(hidden.statusCode, 404);
+  await app.close();
+});
+
+test("role changes and removal, with the owner protected", async () => {
+  const { app, projectId, bob, owner: ownerUser } = await build();
+  const owner = await token(app, "owner@example.com", "owner-password");
+  await app.inject({
+    method: "POST",
+    url: `/api/projects/${projectId}/members`,
+    headers: auth(owner),
+    payload: { email: "bob@example.com", role: "viewer" },
+  });
+
+  const promoted = await app.inject({
+    method: "PATCH",
+    url: `/api/projects/${projectId}/members/${bob.id}`,
+    headers: auth(owner),
+    payload: { role: "editor" },
+  });
+  assert.equal(promoted.statusCode, 200);
+  assert.equal(promoted.json().role, "editor");
+
+  const ownerRow = await app.inject({
+    method: "DELETE",
+    url: `/api/projects/${projectId}/members/${ownerUser.id}`,
+    headers: auth(owner),
+  });
+  assert.equal(ownerRow.statusCode, 400);
+
+  const removed = await app.inject({
+    method: "DELETE",
+    url: `/api/projects/${projectId}/members/${bob.id}`,
+    headers: auth(owner),
+  });
+  assert.equal(removed.statusCode, 200);
+  const after = await app.inject({
+    method: "GET",
+    url: `/api/projects/${projectId}/members`,
+    headers: auth(owner),
+  });
+  assert.equal(after.json().members.length, 1);
+  await app.close();
+});
+
+test("a share link joins an authenticated account and is revocable", async () => {
+  const { app, projectId } = await build();
+  const owner = await token(app, "owner@example.com", "owner-password");
+
+  const created = await app.inject({
+    method: "POST",
+    url: `/api/projects/${projectId}/share-links`,
+    headers: auth(owner),
+    payload: { role: "viewer" },
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  const tokenValue = created.json().token as string;
+  const linkId = created.json().id as string;
+
+  const carol = await token(app, "carol@example.com", "carol-password");
+  const redeemed = await app.inject({
+    method: "POST",
+    url: "/api/invites/accept-link",
+    headers: auth(carol),
+    payload: { token: tokenValue },
+  });
+  assert.equal(redeemed.statusCode, 200, redeemed.body);
+  assert.equal(redeemed.json().projectId, projectId);
+
+  const members = await app.inject({
+    method: "GET",
+    url: `/api/projects/${projectId}/members`,
+    headers: auth(owner),
+  });
+  assert.equal(members.json().members.length, 2);
+
+  const revoke = await app.inject({
+    method: "POST",
+    url: `/api/projects/${projectId}/share-links/${linkId}/revoke`,
+    headers: auth(owner),
+  });
+  assert.equal(revoke.statusCode, 200);
+
+  const again = await app.inject({
+    method: "POST",
+    url: "/api/invites/accept-link",
+    headers: auth(carol),
+    payload: { token: tokenValue },
+  });
+  assert.equal(again.statusCode, 404);
+
+  await app.close();
+});

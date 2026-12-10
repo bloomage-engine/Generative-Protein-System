@@ -11,6 +11,7 @@ import {
   Pencil,
   Plus,
   Trash2,
+  Users,
 } from "lucide-react";
 import {
   archiveProject,
@@ -58,6 +59,7 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { fallbackProject, fallbackSession } from "@/lib/scope-fallback";
 import { useStudioStore } from "@/store/studio-store";
+import { MembersDialog } from "./members-dialog";
 import { WorktreeCreateDialog } from "./worktree-create-dialog";
 
 const PROJECTS_API = process.env.NEXT_PUBLIC_PROJECTS_URL ?? "/api/projects";
@@ -115,6 +117,8 @@ export function ProjectPanel() {
   const [deleting, setDeleting] = React.useState<Deleting>(null);
   // The Project whose "New worktree" dialog is open (`null` = closed).
   const [creatingWorktreeFor, setCreatingWorktreeFor] = React.useState<string | null>(null);
+  // The Project whose members dialog is open (`null` = closed).
+  const [membersFor, setMembersFor] = React.useState<{ id: string; name: string } | null>(null);
   /**
    * Each expanded Project's Worktrees, cached so re-expanding does not refetch.
    * The store holds only the ACTIVE Project's list (`worktrees`); the pane can
@@ -903,6 +907,9 @@ export function ProjectPanel() {
                             <RowMenu
                               label={`Project actions: ${project.name}`}
                               onRename={() => startProjectRename(project)}
+                              onMembers={() =>
+                                setMembersFor({ id: project.id, name: project.name })
+                              }
                               onArchive={() => void doArchiveProject(project)}
                               onDelete={() =>
                                 setDeleting({ kind: "project", id: project.id, name: project.name })
@@ -969,6 +976,13 @@ export function ProjectPanel() {
         projectId={creatingWorktreeFor ?? ""}
         onOpenChange={(open) => (!open ? setCreatingWorktreeFor(null) : undefined)}
         onCreated={handleWorktreeCreated}
+      />
+
+      <MembersDialog
+        open={membersFor !== null}
+        projectId={membersFor?.id ?? null}
+        {...(membersFor ? { projectName: membersFor.name } : {})}
+        onOpenChange={(open) => (!open ? setMembersFor(null) : undefined)}
       />
 
       <Dialog open={deleting !== null} onOpenChange={(open) => (!open ? setDeleting(null) : undefined)}>
@@ -1484,11 +1498,13 @@ function ArchiveList({
 function RowMenu({
   label,
   onRename,
+  onMembers,
   onArchive,
   onDelete,
 }: {
   label: string;
   onRename: () => void;
+  onMembers?: () => void;
   onArchive: () => void;
   onDelete: () => void;
 }) {
@@ -1504,10 +1520,15 @@ function RowMenu({
           <MoreHorizontal />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-32">
+      <DropdownMenuContent align="end" className="w-36">
         <DropdownMenuItem onSelect={onRename}>
           <Pencil /> 重命名
         </DropdownMenuItem>
+        {onMembers ? (
+          <DropdownMenuItem onSelect={onMembers}>
+            <Users /> 成员
+          </DropdownMenuItem>
+        ) : null}
         <DropdownMenuItem onSelect={onArchive}>
           <Archive /> 归档
         </DropdownMenuItem>

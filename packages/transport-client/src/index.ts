@@ -88,6 +88,20 @@ export {
   type Session,
 } from "./projects.js";
 export {
+  DEFAULT_INVITES_API,
+  acceptShareLink,
+  addMember,
+  createShareLink,
+  fetchMembers,
+  fetchShareLinks,
+  removeMember,
+  revokeShareLink,
+  setMemberRole,
+  type MemberRole,
+  type ProjectMember,
+  type ShareLink,
+} from "./members.js";
+export {
   DEFAULT_WORKTREES_API,
   DEFAULT_WORKTREE_ID,
   fetchWorktrees,

@@ -27,7 +27,7 @@ export class RecordRequestError extends Error {
   }
 }
 
-async function request<T>(input: string, init?: RequestInit): Promise<T> {
+export async function request<T>(input: string, init?: RequestInit): Promise<T> {
   // Only declare a JSON content-type when there IS a body: Fastify rejects an
   // empty body that claims `application/json` (the archive/delete hops).
   const headers: Record<string, string> = { accept: "application/json" };

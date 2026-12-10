@@ -9,6 +9,8 @@ export { createBackend } from "./backend.js";
 export { createAclDirectory } from "./acl.js";
 export type { AclDirectoryOptions } from "./acl.js";
 export { registerAuthRoutes } from "./auth-routes.js";
+export { registerMemberRoutes } from "./member-routes.js";
+export type { MemberRoutesOptions } from "./member-routes.js";
 export {
   IdentityConflictError,
   normalizeEmail,
@@ -20,6 +22,7 @@ export type {
   IdentityStoreOptions,
   MemberRow,
   ProjectRole,
+  ShareLinkRow,
   UserRole,
   UserRow,
 } from "./identity.js";

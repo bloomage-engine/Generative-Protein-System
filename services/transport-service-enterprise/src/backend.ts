@@ -18,6 +18,7 @@ import type { Backend, EnterpriseContext } from "@gps/transport-service";
 import { createAclDirectory } from "./acl.js";
 import { registerAuthRoutes } from "./auth-routes.js";
 import { openIdentityStore, type IdentityStore, type UserRow } from "./identity.js";
+import { registerMemberRoutes } from "./member-routes.js";
 import { hashPassword } from "./password.js";
 import { JwtPrincipalResolver } from "./principal.js";
 
@@ -83,14 +84,16 @@ export async function createBackend(
     ...base,
     directory,
     principal,
-    registerRoutes: (app) =>
-      registerAuthRoutes(app, {
+    registerRoutes: async (app) => {
+      await registerAuthRoutes(app, {
         identity,
         secret,
         ttlSeconds,
         cookieSecure,
         log: (message) => console.log(message),
-      }),
+      });
+      registerMemberRoutes(app, { identity });
+    },
   };
 }
 

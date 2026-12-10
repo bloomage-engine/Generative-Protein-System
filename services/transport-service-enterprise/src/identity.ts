@@ -13,7 +13,7 @@
  * with Node 22.5+ (the deployment's Node 24 has it), so this adds no native
  * dependency.
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -29,6 +29,17 @@ export interface MemberRow {
   role: ProjectRole;
   addedBy: string | null;
   addedAt: string;
+}
+
+/** A Project share link (the plaintext token is returned once, never stored). */
+export interface ShareLinkRow {
+  id: string;
+  projectId: string;
+  role: ProjectRole;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string | null;
+  revokedAt: string | null;
 }
 
 export interface UserRow {
@@ -86,6 +97,18 @@ export interface IdentityStore {
   listSessionIds(userId: string): Promise<string[]>;
   removeSessionOwner(sessionId: string): Promise<void>;
   removeSessionOwners(sessionIds: readonly string[]): Promise<void>;
+  // -- Share links (the owner-issued join links) ------------------------------
+  /** Mint a link; the plaintext token is returned ONCE and only its hash is stored. */
+  createShareLink(input: {
+    projectId: string;
+    role: ProjectRole;
+    createdBy: string;
+    expiresAt?: string;
+  }): Promise<{ id: string; token: string }>;
+  listShareLinks(projectId: string): Promise<ShareLinkRow[]>;
+  revokeShareLink(projectId: string, id: string): Promise<void>;
+  /** Resolve a link for an authenticated user and join them (idempotent). */
+  redeemShareLink(token: string, userId: string): Promise<{ projectId: string; role: ProjectRole } | null>;
   close(): void;
 }
 
@@ -134,6 +157,16 @@ export function openIdentityStore(
       session_id TEXT PRIMARY KEY,
       user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS share_links (
+      id         TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      role       TEXT NOT NULL CHECK (role IN ('viewer','editor')),
+      token_hash TEXT NOT NULL UNIQUE,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT,
+      revoked_at TEXT
     );
   `);
 
@@ -290,6 +323,54 @@ export function openIdentityStore(
       for (const sessionId of sessionIds) statement.run(sessionId);
     },
 
+    async createShareLink(input) {
+      const id = `link-${randomBytes(10).toString("hex")}`;
+      const token = randomBytes(32).toString("base64url");
+      db.prepare(
+        `INSERT INTO share_links
+           (id, project_id, role, token_hash, created_by, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        input.projectId,
+        input.role === "editor" ? "editor" : "viewer",
+        sha256(token),
+        input.createdBy,
+        now(),
+        input.expiresAt ?? null,
+      );
+      return { id, token };
+    },
+
+    async listShareLinks(projectId) {
+      return db
+        .prepare("SELECT * FROM share_links WHERE project_id = ? ORDER BY created_at DESC, id DESC")
+        .all(projectId)
+        .map(toShareLink);
+    },
+
+    async revokeShareLink(projectId, id) {
+      db.prepare(
+        "UPDATE share_links SET revoked_at = ? WHERE id = ? AND project_id = ? AND revoked_at IS NULL",
+      ).run(now(), id, projectId);
+    },
+
+    async redeemShareLink(token, userId) {
+      const row = db
+        .prepare("SELECT * FROM share_links WHERE token_hash = ?")
+        .get(sha256(token));
+      if (!row) return null;
+      if (row["revoked_at"] !== null) return null;
+      const expiresAt = row["expires_at"];
+      if (typeof expiresAt === "string" && expiresAt <= now()) return null;
+      const projectId = String(row["project_id"]);
+      const role = toRole(row["role"]);
+      const existing = await this.getMemberRole(projectId, userId);
+      if (existing) return { projectId, role: existing };
+      await this.addMember(projectId, userId, role, String(row["created_by"]));
+      return { projectId, role };
+    },
+
     close() {
       db.close();
     },
@@ -321,4 +402,22 @@ function toMember(row: Record<string, unknown>): MemberRow {
     addedBy: row["added_by"] === null || row["added_by"] === undefined ? null : String(row["added_by"]),
     addedAt: String(row["added_at"]),
   };
+}
+
+function toShareLink(row: Record<string, unknown>): ShareLinkRow {
+  const optional = (value: unknown): string | null =>
+    value === null || value === undefined ? null : String(value);
+  return {
+    id: String(row["id"]),
+    projectId: String(row["project_id"]),
+    role: toRole(row["role"]),
+    createdBy: String(row["created_by"]),
+    createdAt: String(row["created_at"]),
+    expiresAt: optional(row["expires_at"]),
+    revokedAt: optional(row["revoked_at"]),
+  };
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
 }
