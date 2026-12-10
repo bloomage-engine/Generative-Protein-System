@@ -80,10 +80,11 @@ export async function createBackend(
   const principal = new JwtPrincipalResolver(identity, secret);
 
   console.warn(
-    `[enterprise] hosted identity and Project ACL are enabled; the dsh sandbox is ${
+    `[enterprise] hosted identity, Project ACL and the dsh sandbox are enabled (sandbox ${
       env.GPS_SANDBOX === "off" ? "OFF (evaluation only)" : "ON"
-    }. Per-user harness homes and model quotas are NOT implemented yet; the deployment-level ` +
-      "egress allowlist remains the operator's responsibility (GPS_EGRESS_ENFORCED).",
+    }). Per-user harness homes are isolated. The model gateway (company-key isolation) and ` +
+      "model quotas are NOT implemented yet; the deployment-level egress allowlist remains " +
+      "the operator's responsibility (GPS_EGRESS_ENFORCED).",
   );
 
   return {

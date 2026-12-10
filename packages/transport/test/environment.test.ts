@@ -11,10 +11,10 @@ const adapter = (): RuntimeAdapter =>
   ({ runtime: "fake", init: async () => {}, run: async function* () {}, abort: () => {} }) as RuntimeAdapter;
 const principal: Principal = { id: "u", tenant: "t", displayName: "U", roles: [], local: true };
 
-test("environments are cached per (project, worktree)", async () => {
+test("environments are cached per principal and (project, worktree)", async () => {
   const built: string[] = [];
   const provider = new LocalEnvironmentProvider({
-    environmentFor: async (projectId, worktreeId) => {
+    environmentFor: async (_principal, projectId, worktreeId) => {
       built.push(`${projectId}/${worktreeId}`);
       return { adapter: adapter(), workspace: new NullWorkspace() };
     },
@@ -27,6 +27,22 @@ test("environments are cached per (project, worktree)", async () => {
   assert.equal(a.worktreeId, "main");
   assert.equal(c.worktreeId, "exp-a");
   assert.deepEqual(built, ["p1/main", "p1/exp-a"]);
+});
+
+test("two principals never share an environment", async () => {
+  const seen: string[] = [];
+  const provider = new LocalEnvironmentProvider({
+    environmentFor: async (who, projectId, worktreeId) => {
+      seen.push(`${who.tenant}/${projectId}/${worktreeId}`);
+      return { adapter: adapter(), workspace: new NullWorkspace() };
+    },
+  });
+  const other: Principal = { ...principal, id: "u2", tenant: "t2", local: false };
+  const a = await provider.acquire(principal, "p1", "main");
+  const b = await provider.acquire(other, "p1", "main");
+  assert.notEqual(a, b);
+  assert.equal(await provider.acquire(principal, "p1", "main"), a);
+  assert.deepEqual(seen, ["t/p1/main", "t2/p1/main"]);
 });
 
 test("release without a worktree releases every child of the project", async () => {

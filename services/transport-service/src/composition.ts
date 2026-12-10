@@ -34,6 +34,7 @@ import {
   type RuntimeModelAdmin,
   type RuntimePlugin,
   type RuntimeBinding,
+  type Principal,
   type Workspace,
   type WorkspaceLimits,
 } from "@gps/transport";
@@ -116,6 +117,17 @@ export interface EnterprisePreparation {
    * it to point `dshBin` at the bwrap launcher for the base provider's children.
    */
   transformBinding?: (binding: RuntimeBinding) => RuntimeBinding;
+  /**
+   * The per-principal launch environment (hosted: a per-user DSH_HOME). The
+   * base provider calls it once per principal + worktree; the returned env is
+   * fed to the runtime's own `localBinding`, so the runtime still translates
+   * its own variables.
+   */
+  environmentEnv?: (
+    principal: Principal,
+    projectId: Id,
+    worktreeId: Id,
+  ) => Promise<NodeJS.ProcessEnv> | NodeJS.ProcessEnv;
 }
 
 /** The contract a multi-user backend module implements (in-repo or out of tree). */
@@ -343,7 +355,7 @@ async function localBackend(
   // harness child with that cwd).
   const recordStore = toRecordStoreLike(records);
   const environments = new LocalEnvironmentProvider({
-    environmentFor: async (projectId, worktreeId) => {
+    environmentFor: async (principal, projectId, worktreeId) => {
       const workspace = localWorkspace(env, projectId, worktreeId);
       // Build the launch binding from the CURRENT settings, not once at boot.
       // A settings PUT releases this Project's cached environment; the next
@@ -351,7 +363,12 @@ async function localBackend(
       // "applies to the next turn" promise is false. The read is one JSON file
       // per environment build — environments are cached, not per request.
       const settings = await loadSettings(settingsPath);
-      const binding = plugin.localBinding(applySettingsToEnv(env, settings));
+      // Hosted mode supplies the principal's own launch env (a per-user harness
+      // home); single-user uses the deployment env unchanged.
+      const launchEnv = preparation?.environmentEnv
+        ? await preparation.environmentEnv(principal, projectId, worktreeId)
+        : env;
+      const binding = plugin.localBinding(applySettingsToEnv(launchEnv, settings));
       // The enterprise sandbox rewrites `dshBin` here (before the adapter exists).
       const launchBinding = preparation?.transformBinding
         ? preparation.transformBinding(binding)

@@ -33,7 +33,7 @@ async function withServer<T>(
   const backend: Backend = {
     principal: new LocalPrincipalResolver(),
     environments: new LocalEnvironmentProvider({
-      environmentFor: async (projectId) => {
+      environmentFor: async (_principal, projectId) => {
         acquired.push(projectId);
         return { adapter: adapter(), workspace: new NullWorkspace() };
       },

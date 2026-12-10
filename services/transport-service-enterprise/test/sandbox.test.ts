@@ -49,8 +49,41 @@ test("prepare points dsh bindings at the launcher and leaves other runtimes alon
   assert.deepEqual(other, { runtime: "other", config: { x: 1 } });
 });
 
-test("GPS_SANDBOX=off is an explicit no-op", () => {
-  assert.deepEqual(prepareSandbox({ GPS_SANDBOX: "off" }), {});
+test("GPS_SANDBOX=off disables the sandbox but still isolates harness homes", () => {
+  const prep = prepareSandbox({ GPS_SANDBOX: "off" });
+  assert.equal(prep.transformBinding, undefined);
+  assert.equal(typeof prep.environmentEnv, "function");
+});
+
+test("the launch environment is a per-user harness home seeded from the deployment config", async () => {
+  const root = await mkdtemp(join(tmpdir(), "gps-user-home-"));
+  const globalHome = join(root, "global");
+  const data = join(root, "data");
+  await mkdir(globalHome, { recursive: true });
+  await writeFile(join(globalHome, "settings.yaml"), "agent-default-model:\n  provider: x\n");
+  await writeFile(join(globalHome, ".credentials.yaml"), "refs:\n  KEY: secret\n");
+  try {
+    const prep = prepareSandbox({ GPS_SANDBOX: "off", DSH_HOME: globalHome, GPS_DATA: data });
+    const alice = await prep.environmentEnv!(
+      { id: "user-1", tenant: "user-1", displayName: "Alice", roles: ["researcher"], local: false },
+      "p1",
+      "main",
+    );
+    const home = join(data, "users", "user-1", "dsh");
+    assert.equal(alice.DSH_HOME, home);
+    assert.equal(existsSync(join(home, "settings.yaml")), true);
+    assert.equal(existsSync(join(home, ".credentials.yaml")), true);
+    assert.equal(existsSync(join(data, "users", "user-1", "transcript")), true);
+
+    const bob = await prep.environmentEnv!(
+      { id: "user-2", tenant: "user-2", displayName: "Bob", roles: ["researcher"], local: false },
+      "p1",
+      "main",
+    );
+    assert.notEqual(bob.DSH_HOME, alice.DSH_HOME);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("the launcher hides a sibling Project from the child", { skip: !sandboxAvailable }, async () => {

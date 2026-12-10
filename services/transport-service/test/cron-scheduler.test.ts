@@ -275,7 +275,7 @@ test("a project whose environment fails does not stop the tick for other project
     const prompts: string[] = [];
     const errors: unknown[] = [];
     const environments = new LocalEnvironmentProvider({
-      environmentFor: async (projectId) => {
+      environmentFor: async (_principal, projectId) => {
         if (projectId === "bad") throw new Error("boom");
         return {
           adapter: {
@@ -431,7 +431,7 @@ test("a long run in one Project does not block another Project's next tick", asy
     });
     const ran: string[] = [];
     const environments = new LocalEnvironmentProvider({
-      environmentFor: async (projectId) => ({
+      environmentFor: async (_principal, projectId) => ({
         adapter: {
           runtime: "fake",
           init: async () => {},

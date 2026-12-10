@@ -18,8 +18,11 @@
  */
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { chmod, copyFile, mkdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { RuntimeBinding } from "@gps/transport";
+import type { Principal, RuntimeBinding } from "@gps/transport";
 import type { EnterprisePreparation } from "@gps/transport-service";
 
 /** The repo/packaged launcher, resolved from this module (src or dist). */
@@ -28,12 +31,13 @@ export function sandboxLauncherPath(): string {
 }
 
 export function prepareSandbox(env: NodeJS.ProcessEnv): EnterprisePreparation {
+  const environmentEnv = perUserEnvironment(env);
   if (env.GPS_SANDBOX === "off") {
     console.warn(
       "[enterprise] GPS_SANDBOX=off: agents run WITHOUT filesystem isolation. " +
         "This is an evaluation-only setting.",
     );
-    return {};
+    return { environmentEnv };
   }
 
   const bwrap = env.GPS_SANDBOX_BWRAP || "bwrap";
@@ -57,7 +61,54 @@ export function prepareSandbox(env: NodeJS.ProcessEnv): EnterprisePreparation {
       binding.runtime === "dsh"
         ? { runtime: binding.runtime, config: { ...binding.config, dshBin: launcher } }
         : binding,
+    environmentEnv,
   };
+}
+
+/**
+ * Per-principal launch environment: a private harness home + transcript mirror
+ * under `GPS_DATA/users/<userId>/`.
+ *
+ * The harness home is seeded ONCE from the deployment's global DSH_HOME
+ * (`settings.yaml` + `.credentials.yaml`), because the harness model route is
+ * declared there. This keeps the existing model configuration working while
+ * isolating each user's harness history and default model. It is a bridge until
+ * the model gateway lands: the company credential is still readable by the
+ * user's own agent (it was readable from the shared home before), but never by
+ * another user's sandbox (only this user's home is mounted).
+ */
+function perUserEnvironment(
+  env: NodeJS.ProcessEnv,
+): NonNullable<EnterprisePreparation["environmentEnv"]> {
+  const dataRoot =
+    env.GPS_DATA ??
+    join(env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"), "gps");
+  const globalHome = env.DSH_HOME ?? join(homedir(), ".dsh");
+  return async (principal: Principal) => {
+    const userId = principal.tenant.replace(/[^A-Za-z0-9._-]/g, "_");
+    const userRoot = join(dataRoot, "users", userId);
+    const home = join(userRoot, "dsh");
+    const transcript = join(userRoot, "transcript");
+    await mkdir(home, { recursive: true });
+    await mkdir(transcript, { recursive: true });
+    await seedHarnessConfig(globalHome, home);
+    return { ...env, DSH_HOME: home, DSH_TRANSCRIPT_DIR: transcript };
+  };
+}
+
+/** Copy the deployment's harness model config into a fresh user home (once). */
+async function seedHarnessConfig(globalHome: string, home: string): Promise<void> {
+  for (const name of ["settings.yaml", ".credentials.yaml"]) {
+    const source = join(globalHome, name);
+    const target = join(home, name);
+    if (!existsSync(source) || existsSync(target)) continue;
+    try {
+      await copyFile(source, target);
+      await chmod(target, 0o600);
+    } catch (err) {
+      console.warn(`[enterprise] could not seed ${name} into a user harness home`, err);
+    }
+  }
 }
 
 /**

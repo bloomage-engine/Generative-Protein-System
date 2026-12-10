@@ -185,7 +185,7 @@ test("a path-less structure tool resolves in the worktree the file was reported 
     const backend: Backend = {
       principal: new LocalPrincipalResolver(),
       environments: new LocalEnvironmentProvider({
-        environmentFor: async (_projectId, worktreeId) => {
+        environmentFor: async (_principal, _projectId, worktreeId) => {
           acquired.push(worktreeId);
           return { adapter: fakeAdapter(), workspace: wsFor(join(root, worktreeId)) };
         },

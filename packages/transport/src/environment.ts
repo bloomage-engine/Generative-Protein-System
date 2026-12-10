@@ -57,41 +57,47 @@ export interface EnvironmentProvider {
   dispose(principal: Principal): Promise<void>;
 }
 
-/** How a single-user deployment builds one worktree's adapter + workspace. */
+/** How a deployment builds one principal's worktree adapter + workspace. */
 export interface LocalEnvironmentOptions {
-  /** Lazily build a worktree's adapter and workspace (called at most once per worktree). */
+  /**
+   * Lazily build a worktree's adapter and workspace for ONE principal (called
+   * at most once per principal + worktree). Single-user always passes the same
+   * principal; hosted mode passes the signed-in account, so each user gets their
+   * own adapter (and, for dsh, their own harness child + home).
+   */
   environmentFor(
+    principal: Principal,
     projectId: Id,
     worktreeId: Id,
   ): Promise<{ adapter: RuntimeAdapter; workspace: Workspace }>;
 }
 
 /**
- * Single-user: environments are built on demand per worktree and cached, so a
- * worktree's Sessions share one adapter (and, for dsh, one harness child whose
- * cwd is that worktree's directory). Deliberately no auth — single-user is
- * login-free.
+ * Environments are built on demand per PRINCIPAL and worktree, then cached, so a
+ * principal's Sessions of one worktree share an adapter (and, for dsh, one
+ * harness child whose cwd is that worktree's directory). Single-user has one
+ * principal, so this is the original per-worktree cache.
  */
 export class LocalEnvironmentProvider implements EnvironmentProvider {
   private readonly environments = new Map<string, Environment>();
-  /** De-duplicate concurrent first uses of the same worktree. */
+  /** De-duplicate concurrent first uses of the same principal + worktree. */
   private readonly inflight = new Map<string, Promise<Environment>>();
 
   constructor(private readonly local: LocalEnvironmentOptions) {}
 
-  private static key(projectId: Id, worktreeId: Id): string {
-    return `${projectId}\u0000${worktreeId}`;
+  private static key(principal: Principal, projectId: Id, worktreeId: Id): string {
+    return `${principal.tenant}\u0000${projectId}\u0000${worktreeId}`;
   }
 
-  async acquire(_principal: Principal, projectId: Id, worktreeId: Id): Promise<Environment> {
-    const key = LocalEnvironmentProvider.key(projectId, worktreeId);
+  async acquire(principal: Principal, projectId: Id, worktreeId: Id): Promise<Environment> {
+    const key = LocalEnvironmentProvider.key(principal, projectId, worktreeId);
     const cached = this.environments.get(key);
     if (cached) return cached;
 
     let pending = this.inflight.get(key);
     if (!pending) {
       pending = this.local
-        .environmentFor(projectId, worktreeId)
+        .environmentFor(principal, projectId, worktreeId)
         .then((built) => {
           const environment: Environment = { ...built, projectId, worktreeId };
           this.environments.set(key, environment);
@@ -103,12 +109,12 @@ export class LocalEnvironmentProvider implements EnvironmentProvider {
     return pending;
   }
 
-  async release(_principal: Principal, projectId: Id, worktreeId?: Id): Promise<void> {
-    const prefix = `${projectId}\u0000`;
+  async release(principal: Principal, projectId: Id, worktreeId?: Id): Promise<void> {
+    const prefix = `${principal.tenant}\u0000${projectId}\u0000`;
     const matches = (key: string): boolean =>
       worktreeId === undefined
         ? key.startsWith(prefix)
-        : key === LocalEnvironmentProvider.key(projectId, worktreeId);
+        : key === LocalEnvironmentProvider.key(principal, projectId, worktreeId);
     // Both maps: a key that is still BUILDING lives only in `inflight`, and
     // dropping only `environments` would let that build re-cache afterwards.
     const keys = new Set<string>(
@@ -128,9 +134,13 @@ export class LocalEnvironmentProvider implements EnvironmentProvider {
     }
   }
 
-  async dispose(_principal: Principal): Promise<void> {
-    const environments = [...this.environments.values()];
-    this.environments.clear();
+  async dispose(principal: Principal): Promise<void> {
+    const prefix = `${principal.tenant}\u0000`;
+    const keys = [...this.environments.keys()].filter((key) => key.startsWith(prefix));
+    const environments = keys
+      .map((key) => this.environments.get(key))
+      .filter((environment): environment is Environment => environment !== undefined);
+    for (const key of keys) this.environments.delete(key);
     for (const environment of environments) await environment.adapter.dispose?.();
   }
 }
