@@ -27,6 +27,7 @@ import { registerByoRoutes } from "./byo-routes.js";
 import { hashPassword } from "./password.js";
 import { JwtPrincipalResolver } from "./principal.js";
 import { createWorkspaceQuota, DEFAULT_USER_STORAGE_BYTES } from "./quota.js";
+import { openSqliteRecordStore } from "./record-store.js";
 import { prepareSandbox, setByoState } from "./sandbox.js";
 import { registerUsageRoutes } from "./usage-routes.js";
 
@@ -34,9 +35,27 @@ const MIN_SECRET_LENGTH = 16;
 const MIN_PASSWORD_LENGTH = 8;
 const DEFAULT_TTL_SECONDS = 12 * 60 * 60;
 
-/** Called by the service BEFORE it builds the base backend (sandbox probe + transform). */
+/** Called by the service BEFORE it builds the base backend (sandbox + store + transform). */
 export function prepare(env: NodeJS.ProcessEnv = process.env): EnterprisePreparation {
-  return prepareSandbox(env);
+  const sandbox = prepareSandbox(env);
+  const recordStore = hostedRecordStore(env);
+  return recordStore ? { ...sandbox, recordStore } : sandbox;
+}
+
+/**
+ * The hosted record store: SQLite by default, because a team shares one
+ * process and one file and a torn append would lose a row. `RECORD_STORE=memory`
+ * (tests) and `RECORD_STORE=jsonl` (an explicit opt-out) keep the base
+ * deployment's store. `RECORD_DB` overrides the file, which otherwise sits
+ * beside the identity database under `GPS_DATA`.
+ */
+function hostedRecordStore(
+  env: NodeJS.ProcessEnv,
+): (() => Promise<import("@gps/record").RecordStore>) | undefined {
+  const choice = env.RECORD_STORE?.trim();
+  if (choice === "memory" || choice === "jsonl") return undefined;
+  const path = env.RECORD_DB?.trim() || join(dataDir(env), "records.db");
+  return async () => openSqliteRecordStore(path);
 }
 
 export async function createBackend(

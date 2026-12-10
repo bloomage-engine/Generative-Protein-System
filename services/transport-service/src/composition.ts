@@ -144,6 +144,14 @@ export interface Backend {
 /** What a multi-user backend module can prepare BEFORE the base backend exists. */
 export interface EnterprisePreparation {
   /**
+   * Choose the authoritative record store BEFORE the base backend is built.
+   * The hosted module supplies its SQLite store this way; the provider that
+   * captures the store for adapters is built afterwards, so swapping it later
+   * would leave Runs written to a different file. Absent = the deployment
+   * default (`RECORD_STORE`, else the JSONL store; `memory` in tests).
+   */
+  recordStore?: () => Promise<RecordStore>;
+  /**
    * Rewrite each runtime binding before its adapter is created. The sandbox uses
    * it to point `dshBin` at the bwrap launcher for the base provider's children.
    */
@@ -367,7 +375,12 @@ async function localBackend(
   const settingsPath = env.GPS_SETTINGS_PATH ?? resolveSettingsPath(env);
   // One authoritative store: the adapter persists Runs through the narrowed view
   // of it, and the service resolves Project/Session identity from it.
-  const records = await localRecordStore(env);
+  // The hosted module may supply its own store (SQLite). It must be chosen
+  // HERE: the environment provider below captures the adapter's view of this
+  // exact instance, so replacing `records` later would split the record.
+  const records = preparation?.recordStore
+    ? await preparation.recordStore()
+    : await localRecordStore(env);
   const recordDefaults: RecordDefaults = {
     projectId: env.PROJECT_ID ?? DEFAULT_RECORD_DEFAULTS.projectId,
     projectName: env.PROJECT_NAME ?? DEFAULT_RECORD_DEFAULTS.projectName,

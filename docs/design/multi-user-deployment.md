@@ -27,8 +27,9 @@ environment cache is also bounded per user (`GPS_MAX_ENVIRONMENTS_PER_USER`,
 default 4) with an LRU that never evicts a running turn, and the **audit log**
 is append-only (`audit_log`; written by the auth/admin/member/share/invite/
 model/BYO routes, read by managers over `GET /api/admin/audit` and rendered in
-Settings → Users). Storage quotas, the SQLite RECORD store and the
-deployment-level egress allowlist remain follow-ups.
+Settings → Users), and the hosted RECORD store is SQLite (`records.db`).
+A per-Project storage quota and the deployment-level egress allowlist remain
+follow-ups.
 
 This is the implementation-level contract for running one Generative Protein
 System deployment for a team: local accounts, per-user Projects, explicit
@@ -215,6 +216,20 @@ JSON columns for opaque payloads (`Run.parameters`, `PersistedTranscript`,
 `Subagent`). `PRAGMA user_version` drives migrations, applied in one
 transaction at startup.
 
+> Implementation note (2026-12): `SqliteRecordStore` IS implemented
+> (`services/transport-service-enterprise/src/record-store.ts`) and is the
+> hosted default. It is chosen BEFORE the base backend is built, through
+> `EnterprisePreparation.recordStore`: the environment provider captures the
+> adapter's view of that exact instance, so replacing `records` afterwards would
+> split the record (Runs into the old file, identity into the new). Listing
+> order is insertion order (`rowid`), an upsert keeps its position, cascades are
+> explicit deletes inside one transaction, and a legacy Session with no
+> `worktreeId` is deleted with `main`. The record lives in its OWN file,
+> `records.db` beside `gps.db` (two connections, no shared transaction — the
+> record never participates in an identity write); `RECORD_DB` overrides the
+> path. `RECORD_STORE=memory` (tests) and `RECORD_STORE=jsonl` (an explicit
+> opt-out) keep the base deployment's store.
+
 ### 4.2 Enterprise tables
 
 ```sql
@@ -334,7 +349,8 @@ only creator of Sessions.
 
 ```
 GPS_DATA/
-├── gps.db                      # SQLite (WAL) — record + identity + ACL
+├── gps.db                      # SQLite (WAL) — identity + ACL + audit
+├── records.db                  # SQLite (WAL) — the research record
 ├── projects/<projectId>/       # shared Project workspace (a git repository)
 │   ├── .git/                   # history written by the auto-committer and agents
 │   ├── .worktrees/<id>/        # linked worktrees (docs/adr/0025)
