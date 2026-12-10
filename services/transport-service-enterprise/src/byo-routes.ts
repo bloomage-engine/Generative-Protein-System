@@ -16,6 +16,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { RuntimeModelAdmin, RuntimeModelConfig } from "@gps/transport";
+import { auditAction, requestActor } from "./audit.js";
 import type { IdentityStore } from "./identity.js";
 
 export interface ByoRoutesOptions {
@@ -84,6 +85,14 @@ export function registerByoRoutes(app: FastifyInstance, options: ByoRoutesOption
         .send({ error: err instanceof Error ? err.message : String(err) });
     }
     await options.identity.setByoProvider(user.id, approved.id, true);
+    // The key itself is never audited (it is a secret); the switch is.
+    await auditAction(
+      options.identity,
+      requestActor(request),
+      "byo.enabled",
+      approved.id,
+      `user=${user.id}`,
+    );
     return { ok: true, provider: approved.id };
   });
 
@@ -92,6 +101,13 @@ export function registerByoRoutes(app: FastifyInstance, options: ByoRoutesOption
     if (!user) return;
     const provider = (request.params as { provider?: string }).provider ?? "";
     await options.identity.setByoProvider(user.id, provider, false);
+    await auditAction(
+      options.identity,
+      requestActor(request),
+      "byo.disabled",
+      provider,
+      `user=${user.id}`,
+    );
     return { ok: true };
   });
 }

@@ -107,6 +107,7 @@ export {
   type ShareLink,
 } from "./members.js";
 export {
+  DEFAULT_ADMIN_AUDIT_API,
   DEFAULT_ADMIN_USAGE_API,
   DEFAULT_ADMIN_USERS_API,
   DEFAULT_AUTH_LOGOUT_API,
@@ -116,6 +117,7 @@ export {
   changePassword,
   createAdminUser,
   fetchAdminUsers,
+  fetchAudit,
   fetchCurrentUser,
   fetchModelPrices,
   fetchUsage,
@@ -127,6 +129,7 @@ export {
   setModelPrice,
   type AdminRole,
   type AdminUser,
+  type AuditEntry,
   type CurrentUser,
   type ModelPrice,
   type UsageReport,

@@ -22,6 +22,7 @@ import {
   type UserRole,
   type UserRow,
 } from "./identity.js";
+import { auditAction, requestActor } from "./audit.js";
 import { hashPassword, verifyPassword } from "./password.js";
 import { revokeAccount } from "./revocation.js";
 import { signToken } from "./tokens.js";
@@ -133,9 +134,17 @@ export async function registerAuthRoutes(
           : await verifyDummy(password);
       if (!user || user.disabled || !valid) {
         recordFailure(email);
+        await auditAction(
+          identity,
+          { email },
+          "auth.login_failed",
+          null,
+          !user ? "unknown account" : user.disabled ? "disabled account" : "bad password",
+        );
         return reply.code(401).send({ error: "invalid credentials" });
       }
       failures.delete(email);
+      await auditAction(identity, { id: user.id, email: user.email }, "auth.login");
       setCookie(reply, issue(user));
       return { user: publicUser(user) };
     },
@@ -172,6 +181,11 @@ export async function registerAuthRoutes(
       return reply.code(403).send({ error: "the current password is incorrect" });
     }
     const updated = await identity.updatePassword(user.id, await hashPassword(newPassword));
+    await auditAction(
+      identity,
+      { id: updated.id, email: updated.email },
+      "auth.password_changed",
+    );
     setCookie(reply, issue(updated));
     return { ok: true, user: publicUser(updated) };
   });
@@ -198,6 +212,7 @@ export async function registerAuthRoutes(
         role,
       });
       log(`[enterprise] created ${role} account ${user.email}`);
+      await auditAction(identity, requestActor(request), "admin.user_created", user.id, `role=${role}`);
       return reply.code(201).send({ user: publicUser(user) });
     } catch (err) {
       if (err instanceof IdentityConflictError) {
@@ -227,6 +242,13 @@ export async function registerAuthRoutes(
     // Tokens are invalidated BY the write; the turn already streaming is not.
     // Stop it and drop the account's harness children.
     const abortedRuns = await revokeAccount(app, options.environments, user);
+    await auditAction(
+      identity,
+      requestActor(request),
+      "admin.user_disabled",
+      id,
+      `abortedRuns=${abortedRuns}`,
+    );
     log(`[enterprise] disabled ${target.email} (${abortedRuns} run(s) aborted)`);
     return { user: publicUser(user), abortedRuns };
   });
@@ -236,7 +258,9 @@ export async function registerAuthRoutes(
     const id = (request.params as { id?: string }).id ?? "";
     const target = await identity.getUserById(id);
     if (!target) return reply.code(404).send({ error: "user not found" });
-    return { user: publicUser(await identity.setDisabled(id, false)) };
+    const enabled = await identity.setDisabled(id, false);
+    await auditAction(identity, requestActor(request), "admin.user_enabled", id);
+    return { user: publicUser(enabled) };
   });
 
   app.post("/api/admin/users/:id/reset-password", async (request, reply) => {
@@ -254,6 +278,13 @@ export async function registerAuthRoutes(
     const updated = await identity.updatePassword(id, await hashPassword(password));
     // Every existing token is invalid now, but an in-flight turn is not.
     const abortedRuns = await revokeAccount(app, options.environments, updated);
+    await auditAction(
+      identity,
+      requestActor(request),
+      "admin.password_reset",
+      id,
+      `abortedRuns=${abortedRuns}`,
+    );
     log(`[enterprise] reset the password of ${target.email} (${abortedRuns} run(s) aborted)`);
     return { ok: true, abortedRuns };
   });
@@ -269,7 +300,15 @@ export async function registerAuthRoutes(
     if (target.role === "admin" && role === "user" && (await isLastActiveAdmin(identity, target))) {
       return reply.code(400).send({ error: "the last active administrator cannot be demoted" });
     }
-    return { user: publicUser(await identity.setRole(id, role)) };
+    const changed = await identity.setRole(id, role);
+    await auditAction(
+      identity,
+      requestActor(request),
+      "admin.role_changed",
+      id,
+      `${target.role} -> ${role}`,
+    );
+    return { user: publicUser(changed) };
   });
 }
 

@@ -30,6 +30,7 @@ export interface CurrentUser {
 export const DEFAULT_ADMIN_USERS_API = "/api/admin/users";
 export const DEFAULT_ADMIN_USAGE_API = "/api/admin/usage";
 export const DEFAULT_MODEL_PRICES_API = "/api/admin/model-prices";
+export const DEFAULT_ADMIN_AUDIT_API = "/api/admin/audit";
 export const DEFAULT_AUTH_ME_API = "/api/auth/me";
 export const DEFAULT_AUTH_PASSWORD_API = "/api/auth/password";
 export const DEFAULT_AUTH_LOGOUT_API = "/api/auth/logout";
@@ -60,6 +61,17 @@ export interface ModelPrice {
   model: string;
   input: number;
   output: number;
+}
+
+/** One append-only audit row (who did what, to what, when). */
+export interface AuditEntry {
+  id: number;
+  at: string;
+  actorId: string | null;
+  actorEmail: string | null;
+  action: string;
+  target: string | null;
+  detail: string | null;
 }
 
 async function requestQuiet(url: string, init?: RequestInit): Promise<Response> {
@@ -177,4 +189,19 @@ export async function setModelPrice(
   input: { provider: string; model: string; input: number; output: number },
 ): Promise<void> {
   await request<{ ok: true }>(api, { method: "PUT", body: JSON.stringify(input) });
+}
+
+/** The newest audit rows, with optional action/actor filters. */
+export async function fetchAudit(
+  api: string = DEFAULT_ADMIN_AUDIT_API,
+  options: { limit?: number; offset?: number; action?: string; actorId?: string } = {},
+): Promise<AuditEntry[]> {
+  const params = new URLSearchParams();
+  if (options.limit !== undefined) params.set("limit", String(options.limit));
+  if (options.offset !== undefined) params.set("offset", String(options.offset));
+  if (options.action) params.set("action", options.action);
+  if (options.actorId) params.set("actorId", options.actorId);
+  const query = params.size > 0 ? `?${params.toString()}` : "";
+  const body = await request<{ entries: AuditEntry[] }>(`${api}${query}`);
+  return body.entries;
 }

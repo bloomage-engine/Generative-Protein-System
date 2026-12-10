@@ -8,6 +8,8 @@
 export { createBackend, prepare } from "./backend.js";
 export { createAclDirectory } from "./acl.js";
 export type { AclDirectoryOptions } from "./acl.js";
+export { registerAuditRoutes } from "./audit-routes.js";
+export type { AuditRoutesOptions } from "./audit-routes.js";
 export { registerAuthRoutes } from "./auth-routes.js";
 export { registerByoRoutes } from "./byo-routes.js";
 export type { ByoRoutesOptions } from "./byo-routes.js";

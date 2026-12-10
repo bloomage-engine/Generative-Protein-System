@@ -24,8 +24,11 @@ account disable and an admin password reset abort the affected live runs through
 the service's `runRegistry` (the abort goes to the run's own adapter; no
 environment is acquired) and release/dispose the affected environments. The
 environment cache is also bounded per user (`GPS_MAX_ENVIRONMENTS_PER_USER`,
-default 4) with an LRU that never evicts a running turn. Storage quotas, the
-SQLite RECORD store and the deployment-level egress allowlist remain follow-ups.
+default 4) with an LRU that never evicts a running turn, and the **audit log**
+is append-only (`audit_log`; written by the auth/admin/member/share/invite/
+model/BYO routes, read by managers over `GET /api/admin/audit` and rendered in
+Settings → Users). Storage quotas, the SQLite RECORD store and the
+deployment-level egress allowlist remain follow-ups.
 
 This is the implementation-level contract for running one Generative Protein
 System deployment for a team: local accounts, per-user Projects, explicit
@@ -581,6 +584,23 @@ links are not offered.
 - Every change writes an `audit` row. Removing or downgrading a member also
   cancels that user's runs and closes their streams (§5.8); other members'
   Sessions and environments are unaffected.
+
+> Implementation note (2026-12): the audit table and viewer ARE built.
+> `audit_log(id, at, actor_id, actor_email, action, target, detail)` is
+> append-only (no write/delete route) and lives in the identity SQLite store;
+> `audit.ts`'s `auditAction` is called by the enterprise routes for auth (login
+> success/failure with the reason, password change), admin (user created/
+> disabled/enabled, password reset, role changed), members (added / role
+> changed / removed, with the aborted-run count), share links (created/
+> revoked — the row id, never the token), invites (created / accepted /
+> declined / link accepted), model quota (allowance and price changes) and BYO
+> switches (the provider, never the key). The store's `audit` never throws, so
+> a failed audit write cannot fail the action it records.
+> `GET /api/admin/audit` (manager-only) reads newest-first with `action`/
+> `actorId` filters and a capped `limit`; Settings → Users renders the latest
+> 100. Project lifecycle writes (create/rename/archive/delete) are NOT audited
+> yet — those routes live in the service core and need an audit hook on
+> `Backend`.
 
 ## 7 Concurrent editing
 

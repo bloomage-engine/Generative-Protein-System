@@ -7,6 +7,7 @@
  * the points-per-1k-token prices the gateway's charge formula uses.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { auditAction, requestActor } from "./audit.js";
 import type { IdentityStore } from "./identity.js";
 
 export interface UsageRoutesOptions {
@@ -65,6 +66,7 @@ export function registerUsageRoutes(
       return reply.code(404).send({ error: "user not found" });
     }
     await identity.setDailyAllowance(id, points, request.principal?.id);
+    await auditAction(identity, requestActor(request), "admin.allowance_changed", id, `points=${points}`);
     return { ok: true, dailyPoints: points };
   });
 
@@ -94,7 +96,16 @@ export function registerUsageRoutes(
         .code(400)
         .send({ error: "input and output must be non-negative points per 1k tokens" });
     }
-    await identity.setPrice(body.provider.trim(), body.model.trim(), input, output);
+    const provider = body.provider.trim();
+    const model = body.model.trim();
+    await identity.setPrice(provider, model, input, output);
+    await auditAction(
+      identity,
+      requestActor(request),
+      "admin.price_changed",
+      `${provider}/${model}`,
+      `input=${input} output=${output}`,
+    );
     return { ok: true };
   });
 }

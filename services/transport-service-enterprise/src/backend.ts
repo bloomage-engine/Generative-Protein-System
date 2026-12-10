@@ -17,6 +17,7 @@ import type { RuntimePlugin } from "@gps/transport";
 import type { Backend, EnterpriseContext, EnterprisePreparation } from "@gps/transport-service";
 import type { RuntimeModelConfig } from "@gps/transport";
 import { createAclDirectory } from "./acl.js";
+import { registerAuditRoutes } from "./audit-routes.js";
 import { registerAuthRoutes } from "./auth-routes.js";
 import { openIdentityStore, type IdentityStore, type UserRow } from "./identity.js";
 import { registerMemberRoutes } from "./member-routes.js";
@@ -181,6 +182,7 @@ export async function createBackend(
           (await records.getProject(projectId))?.name ?? projectId,
       });
       registerUsageRoutes(app, { identity, companyCap });
+      registerAuditRoutes(app, { identity });
       if (runtimePlugin?.models && modelConfig) {
         registerByoRoutes(app, {
           identity,

@@ -15,6 +15,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { EnvironmentProvider } from "@gps/transport";
 import type { IdentityStore, ProjectRole, UserRow } from "./identity.js";
 import { normalizeEmail } from "./identity.js";
+import { auditAction, requestActor } from "./audit.js";
 import { revokeProjectAccess } from "./revocation.js";
 
 export interface MemberRoutesOptions {
@@ -105,6 +106,13 @@ export function registerMemberRoutes(
       return reply.code(400).send({ error: "that account is disabled" });
     }
     await identity.addMember(projectId, user.id, targetRole, request.principal!.id);
+    await auditAction(
+      identity,
+      requestActor(request),
+      "member.added",
+      projectId,
+      `user=${user.id} role=${targetRole}`,
+    );
     return { member: { userId: user.id, email: user.email, displayName: user.displayName, role: targetRole } };
   });
 
@@ -123,6 +131,13 @@ export function registerMemberRoutes(
       return reply.code(400).send({ error: "ownership transfer is not supported yet" });
     }
     await identity.addMember(projectId, userId, targetRole, request.principal!.id);
+    await auditAction(
+      identity,
+      requestActor(request),
+      "member.role_changed",
+      projectId,
+      `user=${userId} ${current} -> ${targetRole}`,
+    );
     // A viewer may not drive the agent, so a downgrade stops what is running.
     let abortedRuns = 0;
     if (targetRole === "viewer") {
@@ -147,6 +162,13 @@ export function registerMemberRoutes(
     const abortedRuns = removed
       ? await revokeProjectAccess(app, options.environments, removed, projectId)
       : 0;
+    await auditAction(
+      identity,
+      requestActor(request),
+      "member.removed",
+      projectId,
+      `user=${userId} abortedRuns=${abortedRuns}`,
+    );
     return { ok: true, abortedRuns };
   });
 
@@ -174,6 +196,13 @@ export function registerMemberRoutes(
       createdBy: request.principal!.id,
       ...(expiresAt ? { expiresAt } : {}),
     });
+    await auditAction(
+      identity,
+      requestActor(request),
+      "share_link.created",
+      projectId,
+      `id=${link.id} role=${targetRole}`,
+    );
     return reply.code(201).send({ id: link.id, token: link.token, role: targetRole });
   });
 
@@ -183,6 +212,13 @@ export function registerMemberRoutes(
     if (role === null) return;
     const linkId = (request.params as { linkId?: string }).linkId ?? "";
     await identity.revokeShareLink(projectId, linkId);
+    await auditAction(
+      identity,
+      requestActor(request),
+      "share_link.revoked",
+      projectId,
+      `id=${linkId}`,
+    );
     return { ok: true };
   });
 
@@ -206,6 +242,13 @@ export function registerMemberRoutes(
       createdBy: request.principal!.id,
       expiresAt,
     });
+    await auditAction(
+      identity,
+      requestActor(request),
+      "invite.created",
+      projectId,
+      `id=${invite.id} email=${email} role=${targetRole}`,
+    );
     return reply.code(201).send({ id: invite.id, token: invite.token, email, role: targetRole });
   });
 
@@ -240,6 +283,13 @@ export function registerMemberRoutes(
     if (!accepted) {
       return reply.code(404).send({ error: "the invitation is invalid or already resolved" });
     }
+    await auditAction(
+      identity,
+      requestActor(request),
+      "invite.accepted",
+      accepted.projectId,
+      `id=${id} role=${accepted.role}`,
+    );
     return accepted;
   });
 
@@ -251,6 +301,7 @@ export function registerMemberRoutes(
     if (!declined) {
       return reply.code(404).send({ error: "the invitation is invalid or already resolved" });
     }
+    await auditAction(identity, requestActor(request), "invite.declined", null, `id=${id}`);
     return { ok: true };
   });
 
@@ -269,6 +320,13 @@ export function registerMemberRoutes(
     if (!redeemed) {
       return reply.code(404).send({ error: "the link is invalid, expired, or revoked" });
     }
+    await auditAction(
+      identity,
+      requestActor(request),
+      "invite.link_accepted",
+      redeemed.projectId,
+      `role=${redeemed.role}`,
+    );
     return { projectId: redeemed.projectId, role: redeemed.role };
   });
 }

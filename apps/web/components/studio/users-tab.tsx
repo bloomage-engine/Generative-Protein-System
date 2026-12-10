@@ -2,11 +2,13 @@
 
 import * as React from "react";
 import {
+  DEFAULT_ADMIN_AUDIT_API,
   DEFAULT_ADMIN_USAGE_API,
   DEFAULT_ADMIN_USERS_API,
   DEFAULT_MODEL_PRICES_API,
   createAdminUser,
   fetchAdminUsers,
+  fetchAudit,
   fetchModelPrices,
   fetchUsage,
   resetAdminUserPassword,
@@ -16,6 +18,7 @@ import {
   setModelPrice,
   type AdminRole,
   type AdminUser,
+  type AuditEntry,
   type ModelPrice,
   type UsageReport,
 } from "@gps/transport-client";
@@ -53,6 +56,8 @@ export function UsersTab({ selfId }: { selfId: string }) {
   const [role, setRole] = React.useState<AdminRole>("user");
   const [resetFor, setResetFor] = React.useState<string | null>(null);
   const [resetPassword, setResetPassword] = React.useState("");
+  const [audit, setAudit] = React.useState<AuditEntry[] | null>(null);
+  const [auditAction, setAuditAction] = React.useState("");
 
   const load = React.useCallback(async () => {
     setBusy(true);
@@ -81,9 +86,18 @@ export function UsersTab({ selfId }: { selfId: string }) {
     }
   }, []);
 
+  const loadAudit = React.useCallback(async (action: string) => {
+    try {
+      setAudit(await fetchAudit(DEFAULT_ADMIN_AUDIT_API, { limit: 100, action: action || undefined }));
+    } catch {
+      setAudit([]);
+    }
+  }, []);
+
   React.useEffect(() => {
     void load();
-  }, [load]);
+    void loadAudit("");
+  }, [load, loadAudit]);
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -92,6 +106,8 @@ export function UsersTab({ selfId }: { selfId: string }) {
     try {
       await action();
       await load();
+      // The action just wrote an audit row; keep the viewer current.
+      await loadAudit(auditAction.trim());
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -480,6 +496,63 @@ export function UsersTab({ selfId }: { selfId: string }) {
           })}
         </ul>
       )}
+
+      <section className="space-y-2 rounded-md border p-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h4 className="text-sm font-semibold">审计日志</h4>
+            <p className="text-xs text-muted-foreground">
+              登录、建号、改角色、成员与分享变更的最新 100 条，只读。
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Input
+              placeholder="按动作筛选（如 member.removed）"
+              value={auditAction}
+              onChange={(event) => setAuditAction(event.target.value)}
+              className="h-8 max-w-56 text-xs"
+              disabled={busy}
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-8"
+              disabled={busy}
+              onClick={() => void loadAudit(auditAction.trim())}
+            >
+              刷新
+            </Button>
+          </div>
+        </div>
+        {audit === null ? (
+          <p className="text-muted-foreground text-xs">加载中…</p>
+        ) : audit.length === 0 ? (
+          <p className="text-muted-foreground text-xs">暂无审计记录。</p>
+        ) : (
+          <ul className="divide-y rounded-md border">
+            {audit.map((entry) => (
+              <li key={entry.id} className="px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="text-muted-foreground tabular-nums">
+                    {entry.at.replace("T", " ").slice(0, 19)}
+                  </span>
+                  <span className="font-mono">{entry.action}</span>
+                  <span className="text-muted-foreground truncate">
+                    {entry.actorEmail ?? entry.actorId ?? "—"}
+                  </span>
+                </div>
+                {entry.target || entry.detail ? (
+                  <p className="text-muted-foreground mt-0.5 truncate">
+                    {[entry.target, entry.detail].filter(Boolean).join(" · ")}
+                  </p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
     </div>
   );
 }

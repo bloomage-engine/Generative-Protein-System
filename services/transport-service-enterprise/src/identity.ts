@@ -71,6 +71,28 @@ export interface InviteRow {
   expiresAt: string | null;
 }
 
+/** One append-only audit row: who did what, to what, when. */
+export interface AuditInput {
+  actorId?: string | null;
+  actorEmail?: string | null;
+  /** A dotted action name, e.g. `member.removed`. */
+  action: string;
+  /** The thing acted on (user id, project id, provider/model, …). */
+  target?: string | null;
+  /** Free-form extra context. NEVER a secret. */
+  detail?: string | null;
+}
+
+export interface AuditRow {
+  id: number;
+  at: string;
+  actorId: string | null;
+  actorEmail: string | null;
+  action: string;
+  target: string | null;
+  detail: string | null;
+}
+
 export interface UserRow {
   id: string;
   email: string;
@@ -180,6 +202,19 @@ export interface IdentityStore {
   /** Providers the user has switched to their own key. */
   listByoProviders(userId: string): Promise<string[]>;
   setByoProvider(userId: string, provider: string, enabled: boolean): Promise<void>;
+  // -- Audit log (append-only; survives account deletion) ---------------------
+  /**
+   * Append one audit row. NEVER throws: an audit write must not fail the action
+   * it records (a failed login audit must not turn a 401 into a 500).
+   */
+  audit(input: AuditInput): Promise<void>;
+  /** Newest first, with optional action/actor filters. */
+  listAudit(options?: {
+    limit?: number;
+    offset?: number;
+    action?: string;
+    actorId?: string;
+  }): Promise<AuditRow[]>;
   close(): void;
 }
 
@@ -290,6 +325,19 @@ export function openIdentityStore(
       enabled_at TEXT NOT NULL,
       PRIMARY KEY (user_id, provider)
     );
+    -- Deliberately no foreign keys: the log outlives the account/project it
+    -- names (a deleted user's history must not vanish with the row).
+    CREATE TABLE IF NOT EXISTS audit_log (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      at          TEXT NOT NULL,
+      actor_id    TEXT,
+      actor_email TEXT,
+      action      TEXT NOT NULL,
+      target      TEXT,
+      detail      TEXT
+    );
+    CREATE INDEX IF NOT EXISTS audit_log_at ON audit_log(at);
+    CREATE INDEX IF NOT EXISTS audit_log_action ON audit_log(action);
   `);
 
   const now = options.now ?? (() => new Date().toISOString());
@@ -737,6 +785,53 @@ export function openIdentityStore(
           provider,
         );
       }
+    },
+
+    async audit(input) {
+      try {
+        db.prepare(
+          `INSERT INTO audit_log (at, actor_id, actor_email, action, target, detail)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        ).run(
+          now(),
+          input.actorId ?? null,
+          input.actorEmail ?? null,
+          input.action,
+          input.target ?? null,
+          input.detail ?? null,
+        );
+      } catch (err) {
+        // Best-effort by contract (see IdentityStore.audit).
+        console.error("[enterprise] audit write failed", err);
+      }
+    },
+
+    async listAudit(options) {
+      const conditions: string[] = [];
+      const values: Array<string | number> = [];
+      if (options?.action) {
+        conditions.push("action = ?");
+        values.push(options.action);
+      }
+      if (options?.actorId) {
+        conditions.push("actor_id = ?");
+        values.push(options.actorId);
+      }
+      const limit = Math.min(Math.max(Math.trunc(options?.limit ?? 100), 1), 500);
+      const offset = Math.max(Math.trunc(options?.offset ?? 0), 0);
+      const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+      return db
+        .prepare(`SELECT * FROM audit_log ${where} ORDER BY id DESC LIMIT ? OFFSET ?`)
+        .all(...values, limit, offset)
+        .map((row) => ({
+          id: Number(row["id"]),
+          at: String(row["at"]),
+          actorId: row["actor_id"] === null ? null : String(row["actor_id"]),
+          actorEmail: row["actor_email"] === null ? null : String(row["actor_email"]),
+          action: String(row["action"]),
+          target: row["target"] === null ? null : String(row["target"]),
+          detail: row["detail"] === null ? null : String(row["detail"]),
+        }));
     },
 
     close() {
