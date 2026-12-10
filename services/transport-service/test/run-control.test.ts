@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
+import type { FastifyInstance } from "fastify";
 import {
   LocalEnvironmentProvider,
   LocalPrincipalResolver,
@@ -21,7 +22,7 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 
 async function withServer(
   adapter: RuntimeAdapter,
-  fn: (base: string) => Promise<void>,
+  fn: (base: string, app: FastifyInstance) => Promise<void>,
 ): Promise<void> {
   const backend: Backend = {
     principal: new LocalPrincipalResolver(),
@@ -34,7 +35,7 @@ async function withServer(
   await app.listen({ port: 0, host: "127.0.0.1" });
   const addr = app.server.address() as AddressInfo;
   try {
-    await fn(`http://127.0.0.1:${addr.port}`);
+    await fn(`http://127.0.0.1:${addr.port}`, app);
   } finally {
     app.server.closeAllConnections?.();
     await app.close();
@@ -117,8 +118,7 @@ test("a per-user concurrency cap refuses another session with 429", async () => 
   }
 });
 
-test("POST /api/transport/abort reaches the adapter", async () => {
-  const seen: { reason?: string } = {};
+test("POST /api/transport/abort reaches the adapter", async () => {  const seen: { reason?: string } = {};
   const adapter: RuntimeAdapter = {
     runtime: "fake",
     init: async () => {},
@@ -222,5 +222,57 @@ test("approve answers 501 for a runtime with no approval surface, 400 for a bad 
 
     const bad = await post(base, "/api/transport/approve", { approvalId: "ap-1" });
     assert.equal(bad.status, 400);
+  });
+});
+
+test("the run registry aborts a live run for a revoked tenant and frees the slot", async () => {
+  const entered = [deferred(), deferred()];
+  const gates: Array<() => void> = [];
+  let started = 0;
+  let abortedSession: string | undefined;
+  const adapter: RuntimeAdapter = {
+    runtime: "fake",
+    init: async () => {},
+    run: async function* (): AsyncIterable<StateDelta> {
+      const index = started;
+      started += 1;
+      await new Promise<void>((resolve) => {
+        gates.push(resolve);
+        entered[index]?.resolve();
+      });
+    },
+    abort: () => {},
+    abortSession: (sessionKey: string) => {
+      abortedSession = sessionKey;
+      // End every live turn, exactly as the kit's session abort does.
+      for (const release of gates.splice(0)) release();
+    },
+  };
+
+  await withServer(adapter, async (base, app) => {
+    const response = post(base, "/api/transport", { ...PROBE, threadId: "s-revoke" });
+    await entered[0]!.promise;
+
+    // A foreign tenant's revocation must not touch this run.
+    assert.equal(app.runRegistry.revoke({ tenant: "someone-else" }), 0);
+    assert.equal(app.runRegistry.activeRuns.size, 1);
+
+    // The run's own tenant, in the record's Project id.
+    assert.equal(app.runRegistry.revoke({ projectId: "project-default" }), 1);
+    assert.equal(abortedSession, "s-revoke");
+
+    const finished = await response;
+    assert.equal(finished.status, 200);
+    assert.match(await finished.text(), /\[DONE\]/);
+    // The stream ended, so the cap slot is released and a later run is admitted.
+    assert.equal(app.runRegistry.activeRuns.size, 0);
+
+    const again = post(base, "/api/transport", { ...PROBE, threadId: "s-revoke" });
+    await entered[1]!.promise;
+    assert.equal(app.runRegistry.revoke({}), 1);
+    const second = await again;
+    assert.equal(second.status, 200);
+    await second.text();
+    assert.equal(app.runRegistry.activeRuns.size, 0);
   });
 });

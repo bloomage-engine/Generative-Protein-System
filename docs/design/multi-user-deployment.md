@@ -18,7 +18,11 @@ and **BYO keys**: a user stores their own key for an approved, configured
 provider in their own harness home; the environment builder then skips the
 gateway for that provider, so calls use the user's key and charge no points. The
 Settings → Users tab also edits model prices, and the transport route caps
-concurrent runs per user (`GPS_MAX_RUNS_PER_USER`, default 2, 429). Storage
+concurrent runs per user (`GPS_MAX_RUNS_PER_USER`, default 2, 429).
+**Mid-flight revocation** is wired: member removal, an editor→viewer downgrade,
+account disable and an admin password reset abort the affected live runs through
+the service's `runRegistry` (the abort goes to the run's own adapter; no
+environment is acquired) and release/dispose the affected environments. Storage
 quotas, the per-user environment LRU, the SQLite RECORD store and the
 deployment-level egress allowlist remain follow-ups.
 
@@ -487,6 +491,21 @@ read is resolved from its environment token (§8.4), never from a global
 newest report. The same audit applies to any future in-memory UI context.
 
 ### 5.8 Revocation takes effect mid-flight
+
+> Implementation note (2026-12): the run-revocation half IS wired. The service
+> decorates a `runRegistry` (`services/transport-service/src/run-registry.ts`)
+> that holds each live run's own adapter — the same registry whose key set is
+> the one-in-flight-run lock and the per-user concurrency cap. A revocation
+> never acquires an environment to find a run (acquisition BUILDS an adapter,
+> so it would spawn the child it means to stop); it aborts through the live
+> adapter's `abortSession`, which ends the stream and settles the Run `aborted`.
+> Member removal and an editor→viewer downgrade abort that user's runs IN that
+> Project and release the Project's environment; disabling an account and an
+> administrator password reset abort ALL of that account's runs and dispose its
+> environments. Each route reports how many runs it stopped (`abortedRuns`).
+> NOT implemented: the settle-pipeline membership re-check and an explicit
+> "close the revoked user's watch streams" step (the aborted run's stream ends,
+> and the watch's next canonical snapshot is read through the ACL).
 
 Removing a member, downgrading a role, disabling an account, or deleting one
 must not wait for the next request:

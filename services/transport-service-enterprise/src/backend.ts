@@ -168,6 +168,7 @@ export async function createBackend(
     registerRoutes: async (app) => {
       await registerAuthRoutes(app, {
         identity,
+        environments: base.environments,
         secret,
         ttlSeconds,
         cookieSecure,
@@ -175,6 +176,7 @@ export async function createBackend(
       });
       registerMemberRoutes(app, {
         identity,
+        environments: base.environments,
         projectNameOf: async (projectId) =>
           (await records.getProject(projectId))?.name ?? projectId,
       });

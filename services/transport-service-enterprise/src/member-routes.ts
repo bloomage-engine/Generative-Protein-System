@@ -12,11 +12,19 @@
  * redemption a 404. The owner's role is never issued by a link (no second owner).
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { EnvironmentProvider } from "@gps/transport";
 import type { IdentityStore, ProjectRole, UserRow } from "./identity.js";
 import { normalizeEmail } from "./identity.js";
+import { revokeProjectAccess } from "./revocation.js";
 
 export interface MemberRoutesOptions {
   identity: IdentityStore;
+  /**
+   * The deployment's environments, so a removed (or downgraded-to-viewer)
+   * member's live runs stop and their warm harness child goes with them.
+   * Absent = only the ACL changes (a unit test with a bare app).
+   */
+  environments?: EnvironmentProvider;
   /** The Project's display name (the record store); absent = the id. */
   projectNameOf?: (projectId: string) => Promise<string>;
 }
@@ -115,7 +123,13 @@ export function registerMemberRoutes(
       return reply.code(400).send({ error: "ownership transfer is not supported yet" });
     }
     await identity.addMember(projectId, userId, targetRole, request.principal!.id);
-    return { ok: true, role: targetRole };
+    // A viewer may not drive the agent, so a downgrade stops what is running.
+    let abortedRuns = 0;
+    if (targetRole === "viewer") {
+      const user = await identity.getUserById(userId);
+      if (user) abortedRuns = await revokeProjectAccess(app, options.environments, user, projectId);
+    }
+    return { ok: true, role: targetRole, abortedRuns };
   });
 
   app.delete("/api/projects/:id/members/:userId", async (request, reply) => {
@@ -129,7 +143,11 @@ export function registerMemberRoutes(
       return reply.code(400).send({ error: "the owner cannot be removed; transfer is not supported yet" });
     }
     await identity.removeMember(projectId, userId);
-    return { ok: true };
+    const removed = await identity.getUserById(userId);
+    const abortedRuns = removed
+      ? await revokeProjectAccess(app, options.environments, removed, projectId)
+      : 0;
+    return { ok: true, abortedRuns };
   });
 
   app.get("/api/projects/:id/share-links", async (request, reply) => {

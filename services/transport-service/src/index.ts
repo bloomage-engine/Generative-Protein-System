@@ -49,6 +49,9 @@ export { createServer } from "./server.js";
 // Same for the HPC poller (docs/adr/0024).
 export type { CronScheduler } from "./cron/scheduler.js";
 export type { HpcJobPoller } from "./hpc/poller.js";
+// Loaded for its `FastifyInstance.runRegistry` augmentation (the enterprise
+// module revokes a removed member's / disabled account's live runs).
+export type { ActiveRunEntry, RunRegistry, RunRevokeSelector } from "./run-registry.js";
 
 export interface TransportServiceOptions {
   /** A ready backend (production path). */

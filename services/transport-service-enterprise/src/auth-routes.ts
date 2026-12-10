@@ -14,7 +14,7 @@
  */
 import { randomBytes } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { Principal } from "@gps/transport";
+import type { EnvironmentProvider, Principal } from "@gps/transport";
 import {
   IdentityConflictError,
   normalizeEmail,
@@ -23,6 +23,7 @@ import {
   type UserRow,
 } from "./identity.js";
 import { hashPassword, verifyPassword } from "./password.js";
+import { revokeAccount } from "./revocation.js";
 import { signToken } from "./tokens.js";
 
 declare module "fastify" {
@@ -34,6 +35,8 @@ declare module "fastify" {
 
 export interface AuthRoutesOptions {
   identity: IdentityStore;
+  /** The deployment's environments; a disabled/reset account's runs are stopped. */
+  environments?: EnvironmentProvider;
   secret: string;
   ttlSeconds: number;
   /** `Secure` on the session cookie; true in production or behind HTTPS. */
@@ -220,7 +223,12 @@ export async function registerAuthRoutes(
     if (target.role === "admin" && (await isLastActiveAdmin(identity, target))) {
       return reply.code(400).send({ error: "the last active administrator cannot be disabled" });
     }
-    return { user: publicUser(await identity.setDisabled(id, true)) };
+    const user = await identity.setDisabled(id, true);
+    // Tokens are invalidated BY the write; the turn already streaming is not.
+    // Stop it and drop the account's harness children.
+    const abortedRuns = await revokeAccount(app, options.environments, user);
+    log(`[enterprise] disabled ${target.email} (${abortedRuns} run(s) aborted)`);
+    return { user: publicUser(user), abortedRuns };
   });
 
   app.post("/api/admin/users/:id/enable", async (request, reply) => {
@@ -243,9 +251,11 @@ export async function registerAuthRoutes(
     }
     const target = await identity.getUserById(id);
     if (!target) return reply.code(404).send({ error: "user not found" });
-    await identity.updatePassword(id, await hashPassword(password));
-    log(`[enterprise] reset the password of ${target.email}`);
-    return { ok: true };
+    const updated = await identity.updatePassword(id, await hashPassword(password));
+    // Every existing token is invalid now, but an in-flight turn is not.
+    const abortedRuns = await revokeAccount(app, options.environments, updated);
+    log(`[enterprise] reset the password of ${target.email} (${abortedRuns} run(s) aborted)`);
+    return { ok: true, abortedRuns };
   });
 
   app.post("/api/admin/users/:id/role", async (request, reply) => {

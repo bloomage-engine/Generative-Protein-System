@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import Fastify, { type FastifyInstance } from "fastify";
 import { createInMemoryRecordStore } from "@gps/record";
-import { createRecordDirectory } from "@gps/transport-service";
+import type { EnvironmentProvider } from "@gps/transport";
+import { createRecordDirectory, type RunRegistry } from "@gps/transport-service";
 import { createAclDirectory } from "../src/acl.js";
 import { registerAuthRoutes } from "../src/auth-routes.js";
 import { openIdentityStore, type IdentityStore, type UserRow } from "../src/identity.js";
@@ -20,6 +21,9 @@ async function build(): Promise<{
   owner: UserRow;
   bob: UserRow;
   carol: UserRow;
+  revoked: Array<{ projectId?: string; tenant?: string }>;
+  released: Array<{ userId: string; projectId: string }>;
+  disposed: string[];
 }> {
   const identity = openIdentityStore(":memory:");
   const owner = await identity.createUser({
@@ -46,6 +50,32 @@ async function build(): Promise<{
     .createProject("Shared project");
 
   const app = Fastify();
+  // The live-run surface the service decorates: a revoke answers "1 run",
+  // and the environment provider records the teardown a revocation triggers.
+  const revoked: Array<{ projectId?: string; tenant?: string }> = [];
+  const released: Array<{ userId: string; projectId: string }> = [];
+  const disposed: string[] = [];
+  const registry: RunRegistry = {
+    activeRuns: new Set<string>(),
+    add: () => {},
+    remove: () => {},
+    revoke: (selector) => {
+      revoked.push(selector);
+      return 1;
+    },
+  };
+  app.decorate("runRegistry", registry);
+  const environments: EnvironmentProvider = {
+    acquire: async () => {
+      throw new Error("not used by these tests");
+    },
+    release: async (principal, projectId) => {
+      released.push({ userId: principal.id, projectId });
+    },
+    dispose: async (principal) => {
+      disposed.push(principal.id);
+    },
+  };
   const resolver = new JwtPrincipalResolver(identity, SECRET);
   app.decorateRequest("principal", null);
   app.addHook("preHandler", async (request, reply) => {
@@ -63,14 +93,15 @@ async function build(): Promise<{
   });
   await registerAuthRoutes(app, {
     identity,
+    environments,
     secret: SECRET,
     ttlSeconds: 3600,
     cookieSecure: false,
   });
-  registerMemberRoutes(app, { identity });
+  registerMemberRoutes(app, { identity, environments });
   registerUsageRoutes(app, { identity, companyCap: 1000 });
   await app.ready();
-  return { app, identity, projectId: project.id, owner, bob, carol };
+  return { app, identity, projectId: project.id, owner, bob, carol, revoked, released, disposed };
 }
 
 async function token(app: FastifyInstance, email: string, password: string): Promise<string> {
@@ -129,7 +160,7 @@ test("owner adds members; non-owners cannot", async () => {
 });
 
 test("role changes and removal, with the owner protected", async () => {
-  const { app, projectId, bob, owner: ownerUser } = await build();
+  const { app, projectId, bob, owner: ownerUser, revoked, released } = await build();
   const owner = await token(app, "owner@example.com", "owner-password");
   await app.inject({
     method: "POST",
@@ -160,12 +191,55 @@ test("role changes and removal, with the owner protected", async () => {
     headers: auth(owner),
   });
   assert.equal(removed.statusCode, 200);
+  // Revocation is two steps: the ACL write, then stopping the live work.
+  assert.equal(removed.json().abortedRuns, 1);
+  assert.deepEqual(revoked, [{ projectId, tenant: bob.id }]);
+  assert.deepEqual(released, [{ userId: bob.id, projectId }]);
   const after = await app.inject({
     method: "GET",
     url: `/api/projects/${projectId}/members`,
     headers: auth(owner),
   });
   assert.equal(after.json().members.length, 1);
+  await app.close();
+});
+
+test("a downgrade to viewer stops that member's live runs", async () => {
+  const { app, projectId, bob, revoked, released } = await build();
+  const owner = await token(app, "owner@example.com", "owner-password");
+  await app.inject({
+    method: "POST",
+    url: `/api/projects/${projectId}/members`,
+    headers: auth(owner),
+    payload: { email: "bob@example.com", role: "editor" },
+  });
+
+  const downgraded = await app.inject({
+    method: "PATCH",
+    url: `/api/projects/${projectId}/members/${bob.id}`,
+    headers: auth(owner),
+    payload: { role: "viewer" },
+  });
+  assert.equal(downgraded.statusCode, 200);
+  assert.equal(downgraded.json().abortedRuns, 1);
+  assert.deepEqual(revoked, [{ projectId, tenant: bob.id }]);
+  assert.deepEqual(released, [{ userId: bob.id, projectId }]);
+  await app.close();
+});
+
+test("disabling an account stops its live runs and disposes its environments", async () => {
+  const { app, bob, revoked, disposed } = await build();
+  const owner = await token(app, "owner@example.com", "owner-password");
+
+  const disabled = await app.inject({
+    method: "POST",
+    url: `/api/admin/users/${bob.id}/disable`,
+    headers: auth(owner),
+  });
+  assert.equal(disabled.statusCode, 200, disabled.body);
+  assert.equal(disabled.json().abortedRuns, 1);
+  assert.deepEqual(revoked, [{ tenant: bob.id }]);
+  assert.deepEqual(disposed, [bob.id]);
   await app.close();
 });
 

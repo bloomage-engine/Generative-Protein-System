@@ -75,6 +75,7 @@ import {
   viewOf,
 } from "./settings.js";
 import { registerModelRoutes } from "./model-routes.js";
+import { createRunRegistry } from "./run-registry.js";
 import { parseSkillInstall, parseSkillRemove, sendSkillError } from "./skills.js";
 import { computeMeasurements, MeasurementError } from "./measurements.js";
 import { STRUCTURE_MAX_BYTES } from "./structure.js";
@@ -180,7 +181,13 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
     directory,
     defaultProjectId,
   });
-  const activeRuns = new Set<string>();
+  // The live-run registry: the run caps and the cron lock read its key set,
+  // while the enterprise module's revocation reads the entries themselves
+  // (an abort goes straight to the run's own adapter, never through an
+  // acquisition that would BUILD the child it means to stop).
+  const runRegistry = createRunRegistry();
+  app.decorate("runRegistry", runRegistry);
+  const activeRuns = runRegistry.activeRuns;
   /**
    * The structure file each (Project, Worktree) is CURRENTLY VIEWING, reported
    * on each `/api/transport` send as `body.view.activeStructure`. A structure
@@ -587,6 +594,13 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
         .send({ error: `too many concurrent runs for this user (max ${maxRuns})` });
     }
     activeRuns.add(runKey);
+    runRegistry.add({
+      projectId,
+      worktreeId,
+      sessionId: sessionRecord.id,
+      tenant: principal.tenant,
+      adapter: environment.adapter,
+    });
 
     reply.hijack();
     reply.raw.writeHead(200, { ...sseHeaders(), ...corsHeaders(backend.cors) });
@@ -609,7 +623,7 @@ export async function createServer(backend: Backend): Promise<FastifyInstance> {
       // The client's import only settles on [DONE]; always terminate.
       reply.raw.write("data: [DONE]\n\n");
       reply.raw.end();
-      activeRuns.delete(runKey);
+      runRegistry.remove(runKey);
     }
   });
 
