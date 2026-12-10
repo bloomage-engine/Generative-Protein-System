@@ -53,6 +53,29 @@ npm start -w @gps/web
 [MolQL 工具插件](./packages/plugins/molql-tool-dsh/README.md)。外部科学服务和
 远程计算分别在工作台的 MCP、HPC 设置中配置。
 
+### 公司服务器（多用户）
+
+要在公司服务器上为多位同事提供一个部署，启用仓库内自带的 multi-user 模块。
+每个人用浏览器登录；项目默认私有，通过成员或邀请链接共享；每个 agent 进程
+都运行在 bubblewrap 沙箱里。
+
+```bash
+npm install
+npm run build:server   # 构建 packages、service 和 Web 生产包
+cp services/transport-service/.env.example services/transport-service/.env
+# 填写 .env 的“Company server”两节：GPS_ENTERPRISE_MODULE、
+# GPS_AUTH_SECRET、GPS_BOOTSTRAP_ADMIN_EMAIL/PASSWORD、GPS_SANDBOX=on
+npm run start:server   # service 只监听回环，Web 在 :3000
+```
+
+打开 `http://<服务器>:3000`，用初始管理员登录；随后在 **Settings → Users**
+（仅管理员可见）里创建同事账号。service 端口只监听回环——正式部署请在 Web
+端口前放一个 TLS 反向代理。Linux 需要 `bubblewrap`；用户命名空间不可用时
+service 会拒绝启动（`GPS_SANDBOX=off` 仅用于评估）。出站白名单属于部署层
+配置；配好后设置 `GPS_EGRESS_ENFORCED=1`。
+
+个人版流程（`npm run dev` 或桌面客户端）不受影响，也不会加载 multi-user 模块。
+
 ### 客户端
 
 客户端需要安装 Git 以使用 worktree。客户端会自行启动本地 service 和 Web 服务。

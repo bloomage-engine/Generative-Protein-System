@@ -17,6 +17,8 @@
     "build": "npm run build -w @gps/record && npm run build -w @gps/transport && npm run build -w @gps/workspace && npm run build -w @gps/cron && npm run build -w @gps/hpc && npm run build -w @gps/contract-tests && npm run build -w @gps/transport-client && npm run build -w @gps/molstar-viewer && npm run build -w @gps/msa-viewer && npm run build -w @gps/transport-openclaw && npm run build -w @gps/transport-dsh && npm run build -w @gps/transport-service && npm run build -w @gps/transport-service-enterprise && npm run typecheck:tests",
     "typecheck:tests": "tsc -p tsconfig.tests.json",
     "build:web:standalone": "cross-env NEXT_OUTPUT=standalone npm run build -w @gps/web",
+    "build:server": "npm run build && npm run build -w @gps/web",
+    "start:server": "node scripts/start-server.mjs",
     "dev:web": "npm run dev -w @gps/web",
     "start:web": "node scripts/start-web.mjs",
     "start:service": "npm start -w @gps/transport-service",

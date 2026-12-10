@@ -3,20 +3,23 @@
 Status: proposed. The decisions this document implements will be frozen as an
 ADR alongside the first implementation phase.
 
-Implementation status (2026-12): **slices 1–5 (hosted identity + Project ACL +
-sharing + account administration + the dsh sandbox) are implemented** on
-`user_system` — the in-repo module `services/transport-service-enterprise`, the
-`Backend.registerRoutes` / `Backend.directory` / `EnterprisePreparation` seams,
-Argon2id + HS256 login, the SQLite identity store, the web login gate, the
-principal-aware ACL directory (membership roles, private Sessions, 404 for
-non-members), owner-managed members, TWO invitation channels, a manager-only
-Settings → Users tab, a top-bar account menu, and **a bubblewrap sandbox for
-every dsh child** (`DshBinding.dshBin` → the launcher, a startup probe that
-fails closed, a binding transform). The launcher keeps the network namespace
-shared; the deployment-level egress allowlist is NOT implemented in code (the
-operator configures it and attests with `GPS_EGRESS_ENFORCED=1`). Per-user
-harness homes (the child still uses the deployment's DSH_HOME), the SQLite
-RECORD store and model quotas are also NOT implemented yet.
+Implementation status (2026-12): **slices 1–6 (hosted identity + Project ACL +
+sharing + account administration + the dsh sandbox + per-user environments) are
+implemented** on `user_system` — the in-repo module
+`services/transport-service-enterprise`, the `Backend.registerRoutes` /
+`Backend.directory` / `EnterprisePreparation` seams, Argon2id + HS256 login, the
+SQLite identity store, the web login gate, the principal-aware ACL directory,
+owner-managed members, TWO invitation channels, a manager-only Settings → Users
+tab, a top-bar account menu, a bubblewrap sandbox for every dsh child, and
+**per-user environments**: one adapter per `(user, Project, Worktree)`, a
+private `GPS_DATA/users/<userId>/dsh` harness home seeded once from the
+deployment's model config, and a private transcript dir; the sandbox mounts only
+that user's home. The model gateway (company-key isolation) and model quotas are
+NOT implemented yet — the company credential is still copied into each user's
+own home (readable only by that user's sandboxed agent) until the gateway lands.
+The environment cache has no LRU cap yet (per-user children stay warm), the SQLite
+RECORD store is still JSONL, and the deployment-level egress allowlist remains
+the operator's (`GPS_EGRESS_ENFORCED=1`).
 
 This is the implementation-level contract for running one Generative Protein
 System deployment for a team: local accounts, per-user Projects, explicit
@@ -787,16 +790,24 @@ P1 verification item, not a code change to the plugins.
 
 ### 9.4 What must not be reused
 
-`LocalEnvironmentProvider` keys environments by `(projectId, worktreeId)` and
-ignores the principal. In a shared deployment that would hand two users the
-same dsh child — same DSH_HOME, same credentials, same in-memory session
-state. `PerUserEnvironmentProvider` keys by
-`(principal.tenant, projectId, worktreeId)` and is the only provider the
-enterprise module returns. The single-user class stays untouched.
+The base `LocalEnvironmentProvider` now keys environments by
+`(principal.tenant, projectId, worktreeId)`: a single-user install has one
+constant principal, so its cache is still per worktree, while a hosted install
+gets one adapter per user and worktree. The base provider calls the enterprise
+`environmentEnv(principal, projectId, worktreeId)` before `localBinding`, which
+is where the per-user `DSH_HOME` and transcript dir enter the runtime's own
+variable vocabulary — the runtime still translates them. The sandbox then mounts
+only that user's home. An LRU cap for the per-user children is a later slice
+(they stay warm for now).
 
 ## 10 Environments, quotas, background work
 
 ### 10.1 Per-user environments and the LRU
+
+> Implementation note (2026-12): the per-user cache exists (one adapter per
+> principal + worktree); the LRU caps and idle timeout below are NOT implemented
+> yet — a child stays warm until it is released (project delete/archive) or the
+> service restarts.
 
 - Cap: 3 live environments per user, 12 deployment-wide (configurable).
 - Idle timeout: 30 minutes without a run; eviction calls
@@ -815,6 +826,12 @@ the user's settings point the company route at that gateway. The home holds
 only the user's default-model choice and, when BYO is enabled, their own key
 (in the harness home or the child's environment). Files are `0600`, owned by
 the service user.
+
+> Implementation note (2026-12): the model gateway is NOT built yet. As a
+> bridge, a fresh user home is SEEDED once from the deployment's DSH_HOME
+> (`settings.yaml` + `.credentials.yaml`), so the company credential is readable
+> by that user's own sandboxed agent (it was readable from the shared home
+> before). The gateway entry above is the target that removes this copy.
 
 ### 10.3 Quotas
 

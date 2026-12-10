@@ -57,6 +57,33 @@ Natural-language structure analysis also requires the
 scientific services and remote computation are configured in the workbench's
 MCP and HPC settings.
 
+### Company server (multi-user)
+
+To host one deployment for a team, enable the in-repo multi-user module. Each
+person signs in from a browser; Projects are private by default and shared
+through members or invite links; every agent process runs inside a bubblewrap
+sandbox.
+
+```bash
+npm install
+npm run build:server   # packages, service, and the production web build
+cp services/transport-service/.env.example services/transport-service/.env
+# fill in the "Company server" sections: GPS_ENTERPRISE_MODULE,
+# GPS_AUTH_SECRET, GPS_BOOTSTRAP_ADMIN_EMAIL/PASSWORD, GPS_SANDBOX=on
+npm run start:server   # service on loopback + web on :3000
+```
+
+Open `http://<server>:3000` and sign in with the bootstrap administrator, then
+create accounts in **Settings → Users** (manager only). The service port stays
+loopback-only — put a TLS reverse proxy in front of the web port for a real
+deployment. Linux needs `bubblewrap`; the service refuses to boot without a
+working user namespace (`GPS_SANDBOX=off` is evaluation-only). The outbound
+allowlist is configured at the deployment boundary; set `GPS_EGRESS_ENFORCED=1`
+once it is in place.
+
+The personal flow (`npm run dev` or the desktop app) is unchanged and never
+loads the multi-user module.
+
 ### Desktop client
 
 The desktop client requires Git for worktrees. It starts its own local service
